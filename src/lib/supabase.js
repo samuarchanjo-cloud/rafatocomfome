@@ -9,6 +9,9 @@ if (checkoutTestMode !== (supabaseUrl === stagingUrl)) {
   throw new Error("Configuração de homologação incompatível.");
 }
 
+// Lido antes do createClient, que limpa o endereço; só a aba aberta pelo e-mail deve pedir a nova senha.
+export const openedFromRecoveryLink = new URLSearchParams(window.location.hash.slice(1)).get("type") === "recovery";
+
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     persistSession: true,

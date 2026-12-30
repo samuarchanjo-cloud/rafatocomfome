@@ -1,4 +1,4 @@
-import { supabase } from "./supabase";
+import { openedFromRecoveryLink, supabase } from "./supabase";
 import { FALLBACK_BUSINESS_HOURS, FALLBACK_CATEGORIES, PUBLIC_FALLBACKS } from "../menuData";
 import { placeRoutedOrder, recoverRoutedOrder, quoteDeliveryRoute as quoteRoutedDelivery } from "./routing";
 
@@ -82,7 +82,7 @@ export async function getSession() {
 }
 
 export function onAuthChange(callback) {
-  const { data } = supabase.auth.onAuthStateChange((_event, session) => callback(session));
+  const { data } = supabase.auth.onAuthStateChange((event, session) => callback(session, event === "PASSWORD_RECOVERY" && openedFromRecoveryLink));
   return () => data.subscription.unsubscribe();
 }
 
@@ -100,6 +100,16 @@ export async function signUpCustomer({ email, password, name, phone }) {
   });
   if (error) throw error;
   return data;
+}
+
+export async function requestPasswordReset(email) {
+  const { error } = await supabase.auth.resetPasswordForEmail(String(email || "").trim(), { redirectTo: `${window.location.origin}/` });
+  if (error) throw error;
+}
+
+export async function updatePassword(password) {
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) throw error;
 }
 
 export async function signOut() {

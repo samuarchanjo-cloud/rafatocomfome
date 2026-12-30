@@ -386,7 +386,7 @@ button:disabled {
 .account-card input,
 .address-editor input { width: 100%; min-height: 46px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #080808; color: white; }
 #meus-pedidos { scroll-margin-top: 90px; }
-.account-login { max-width: 440px; margin: 0 auto; }
+.account-login { width: 100%; max-width: 440px; margin: 0 auto; }
 .saved-address-list, .customer-orders, .address-editor { display: grid; gap: 10px; }
 .saved-address-list article, .customer-orders article { display: grid; gap: 7px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #0a0a0a; }
 .saved-address-list article span, .saved-address-list article small { display: block; margin-top: 3px; color: var(--muted); }

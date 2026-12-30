@@ -99,3 +99,15 @@ test("conta recarrega após o pedido e o endereço padrão entra sozinho no chec
   assert.match(app, /Já tenho conta: entrar/);
   assert.match(view, /validateDeliveryAddressFields\(savedAddressToCheckout\(address\)\)/);
 });
+
+test("recuperação de senha: só a aba do link pede a nova senha e os erros são claros", async () => {
+  const [app, api, client] = await Promise.all([readFile(appUrl, "utf8"), readFile(apiUrl, "utf8"), readFile(clientUrl, "utf8")]);
+  assert.match(api, /event === "PASSWORD_RECOVERY" && openedFromRecoveryLink/);
+  assert.ok(client.indexOf("openedFromRecoveryLink =") < client.indexOf("createClient(supabaseUrl"));
+  const start = app.indexOf("function friendlyPasswordError(");
+  const friendly = new Function(`${app.slice(start, app.indexOf("function friendlyOrderError("))}; return friendlyPasswordError;`)();
+  assert.match(friendly({ status: 429 }), /Aguarde/);
+  assert.match(friendly({ status: 422, code: "same_password" }), /diferente/);
+  assert.match(friendly({ name: "AuthSessionMissingError", status: 400 }), /link expirou/);
+  assert.match(friendly({ status: 400, code: "email_address_not_authorized" }), /fale com a loja/);
+});

@@ -54,6 +54,8 @@ import {
   loadStoreData,
   onAuthChange,
   placeOrder,
+  requestPasswordReset,
+  updatePassword,
   recoverOrder,
   saveCustomerAddress,
   saveCustomerProfile,
@@ -124,6 +126,14 @@ function publicProducts(products) {
   return products.filter((product) => product.visible !== false);
 }
 
+function friendlyPasswordError(error) {
+  if (error?.status === 429) return "Muitos pedidos em pouco tempo. Aguarde alguns minutos e tente novamente.";
+  if (error?.code === "same_password") return "A nova senha precisa ser diferente da anterior.";
+  if (error?.code === "weak_password") return "Escolha uma senha mais forte, com letras e números.";
+  if (error?.name === "AuthSessionMissingError" || error?.status === 401 || error?.status === 403) return "Este link expirou. Peça outro em “Esqueci minha senha”.";
+  return "Não foi possível concluir agora. Tente novamente ou fale com a loja.";
+}
+
 function friendlyOrderError(error) {
   const message = `${error?.code || ""} ${error?.message || ""} ${error?.details || ""}`;
   if (/AUTH_REQUIRED|JWT|refresh_token|session.*expired/i.test(message)) return "Sua sessão expirou ou não pôde ser validada. Entre novamente em Minha conta e volte ao checkout. Seu carrinho foi mantido.";
@@ -165,6 +175,7 @@ function App() {
   const [notice, setNotice] = useState(null);
   const [now, setNow] = useState(() => new Date());
   const [session, setSession] = useState(null);
+  const [recoveringPassword, setRecoveringPassword] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [adminAuthorized, setAdminAuthorized] = useState(false);
   const [adminAccessError, setAdminAccessError] = useState("");
@@ -229,6 +240,14 @@ function App() {
     }
   }, [showNotice]);
 
+  // O link de nova senha volta com o erro no endereço quando venceu ou já foi usado.
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.hash.slice(1)).get("error_code")) return;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    setView("account");
+    showNotice("Este link expirou ou já foi usado. Peça outro em “Esqueci minha senha”.", "error");
+  }, [showNotice]);
+
   const reloadAccount = useCallback(async () => {
     if (!session) {
       setAccount({ profile: null, addresses: [], orders: [], setupRequired: false });
@@ -255,7 +274,13 @@ function App() {
 
   useEffect(() => {
     reloadStore().catch(() => {});
-    const stopAuth = onAuthChange(setSession);
+    const stopAuth = onAuthChange((nextSession, recovering) => {
+      setSession(nextSession);
+      if (!nextSession) setRecoveringPassword(false);
+      if (!recovering) return;
+      setRecoveringPassword(true);
+      setView("account");
+    });
     getSession().then(setSession).catch(() => setAuthLoading(false));
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
     return () => {
@@ -988,6 +1013,16 @@ function App() {
     }
   }
 
+  async function sendPasswordReset(email) {
+    try { await requestPasswordReset(email); }
+    catch (error) { showNotice(friendlyPasswordError(error), "error"); throw error; }
+  }
+
+  async function saveNewPassword(password) {
+    try { await updatePassword(password); setRecoveringPassword(false); showNotice("Senha alterada. Você já está na sua conta.", "success"); }
+    catch (error) { showNotice(friendlyPasswordError(error), "error"); throw error; }
+  }
+
   async function saveProfileFromAccount(profile) {
     try { await saveCustomerProfile(profile); await reloadAccount(); showNotice("Perfil salvo.", "success"); }
     catch (error) { showNotice(error.message, "error"); throw error; }
@@ -1073,7 +1108,7 @@ function App() {
 
         {!search.trim() && view === "checkout" && <CheckoutView cartLines={cartLines} subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} checkout={checkout} setCheckoutField={setCheckoutField} finishOrder={finishOrder} deliveryLocation={deliveryLocation} deliveryAssessment={deliveryAssessment} deliveryAllowed={deliveryAllowed} postalCodeStatus={postalCodeStatus} addressValidationStatus={addressValidationStatus} validateDeliveryAddress={validateDeliveryAddress} validatingAddress={validatingAddress} reviewDeliveryAddress={reviewDeliveryAddress} changeDeliveryLocation={changeDeliveryLocation} status={status} whatsappNumber={store.settings.whatsapp_number} submitting={submittingOrder} pendingAttempt={Boolean(attempt?.payload)} onResume={resumeAttempt} session={session} addresses={account.addresses} onUseSavedAddress={useSavedAddress} onEditSavedAddress={editSavedAddress} onRecalculate={recalculateDelivery} onLogin={() => { openView("account"); returnToCheckoutRef.current = true; }} onUseGps={useDeviceLocation} onUseManual={chooseManualAddress} gpsLoading={gpsLoading} accountPassword={accountPassword} setAccountPassword={setAccountPassword} recommendations={recommendations} onOpenRecommendation={setSelectedProduct} onBack={() => setView("cart")} />}
 
-        {!search.trim() && view === "account" && <CustomerAccount session={session} account={account} loading={accountLoading} adminAuthorized={adminAuthorized} onBack={() => setView("home")} onLogin={loginCustomer} onSignOut={logoutAdmin} onSaveProfile={saveProfileFromAccount} onSaveAddress={saveAddressFromAccount} onDeleteAddress={removeAddressFromAccount} onUseAddress={(address) => { setView("checkout"); useSavedAddress(address); }} onRepeatOrder={repeatOrder} onRecoverOrder={setReceipt} onNewOrder={() => setView("home")} onOpenAdmin={() => setView("admin")} />}
+        {!search.trim() && view === "account" && <CustomerAccount session={session} account={account} loading={accountLoading} adminAuthorized={adminAuthorized} onBack={() => setView("home")} onLogin={loginCustomer} recoveringPassword={recoveringPassword} onForgotPassword={sendPasswordReset} onNewPassword={saveNewPassword} onSignOut={logoutAdmin} onSaveProfile={saveProfileFromAccount} onSaveAddress={saveAddressFromAccount} onDeleteAddress={removeAddressFromAccount} onUseAddress={(address) => { setView("checkout"); useSavedAddress(address); }} onRepeatOrder={repeatOrder} onRecoverOrder={setReceipt} onNewOrder={() => setView("home")} onOpenAdmin={() => setView("admin")} />}
 
         {!search.trim() && view === "admin" && (authLoading
           ? <p className="empty">Verificando sessão...</p>

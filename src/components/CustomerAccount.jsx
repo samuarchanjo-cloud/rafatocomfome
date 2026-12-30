@@ -14,9 +14,12 @@ const EMPTY_ADDRESS = {
 
 export default function CustomerAccount({
   session, account, loading, adminAuthorized, onBack, onLogin, onSignOut,
+  recoveringPassword, onForgotPassword, onNewPassword,
   onSaveProfile, onSaveAddress, onDeleteAddress, onUseAddress, onRepeatOrder, onRecoverOrder, onNewOrder, onOpenAdmin,
 }) {
   const [login, setLogin] = useState({ email: "", password: "" });
+  const [forgot, setForgot] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [profile, setProfile] = useState({ name: "", phone: "", email: "" });
   const [address, setAddress] = useState(EMPTY_ADDRESS);
   const [addressError, setAddressError] = useState("");
@@ -35,6 +38,22 @@ export default function CustomerAccount({
     event.preventDefault();
     setBusy(true);
     try { await onLogin(login.email, login.password); }
+    finally { setBusy(false); }
+  }
+
+  async function submitForgot(event) {
+    event.preventDefault();
+    setBusy(true);
+    try { await onForgotPassword(login.email); setForgot("sent"); }
+    catch { /* O aviso já foi mostrado. */ }
+    finally { setBusy(false); }
+  }
+
+  async function submitNewPassword(event) {
+    event.preventDefault();
+    setBusy(true);
+    try { await onNewPassword(newPassword); setNewPassword(""); }
+    catch { /* O aviso já foi mostrado. */ }
     finally { setBusy(false); }
   }
 
@@ -68,6 +87,31 @@ export default function CustomerAccount({
     } finally { setBusy(false); }
   }
 
+  if (!session && forgot) {
+    return <section className="account-view">
+      <button className="back-button" onClick={() => setForgot("")}><ArrowLeft size={18} />Voltar</button>
+      <div className="section-title"><h1>Esqueci minha senha</h1></div>
+      <form className="account-card account-login" onSubmit={submitForgot}>
+        <label>E-mail<input required type="email" autoComplete="email" value={login.email} onChange={(event) => { setLogin({ ...login, email: event.target.value }); setForgot("form"); }} /></label>
+        {forgot === "sent"
+          ? <p role="status">Se este e-mail tiver cadastro, o link para criar outra senha chega em alguns minutos. Confira também o spam.</p>
+          : <button className="primary-action" disabled={busy}>{busy ? "Enviando..." : "Enviar link por e-mail"}</button>}
+      </form>
+    </section>;
+  }
+
+  if (session && recoveringPassword) {
+    return <section className="account-view">
+      <div className="section-title"><h1>Criar nova senha</h1></div>
+      <form className="account-card account-login" onSubmit={submitNewPassword}>
+        <label>E-mail<input readOnly type="email" autoComplete="username" value={session.user?.email || ""} /></label>
+        <label>Nova senha<input required minLength={6} type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+        <small>Use pelo menos 6 caracteres.</small>
+        <button className="primary-action" disabled={busy}>{busy ? "Salvando..." : "Salvar nova senha"}</button>
+      </form>
+    </section>;
+  }
+
   if (!session) {
     return <section className="account-view">
       <button className="back-button" onClick={onBack}><ArrowLeft size={18} />Voltar</button>
@@ -77,6 +121,7 @@ export default function CustomerAccount({
         <label>E-mail<input required type="email" autoComplete="email" value={login.email} onChange={(event) => setLogin({ ...login, email: event.target.value })} /></label>
         <label>Senha<input required type="password" autoComplete="current-password" value={login.password} onChange={(event) => setLogin({ ...login, password: event.target.value })} /></label>
         <button className="primary-action" disabled={busy}>{busy ? "Entrando..." : "Entrar"}</button>
+        <button type="button" className="secondary-action" onClick={() => setForgot("form")}>Esqueci minha senha</button>
         <small>Você pode comprar sem conta. O cadastro opcional aparece no checkout.</small>
       </form>
       <div className="account-actions"><button type="button" onClick={onOpenAdmin}><Shield size={17} />Acesso da loja</button></div>
