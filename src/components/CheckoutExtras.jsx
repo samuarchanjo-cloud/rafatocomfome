@@ -30,7 +30,7 @@ export function ProductDetails({ product, onClose, onAdd }) {
       <MenuImage src={product.image} alt={product.name} />
       <h2>{product.name}</h2><p>{product.description}</p><strong>{money(product.price)}</strong>
       <div className="product-modal-qty"><button type="button" onClick={() => setQuantity((value) => Math.max(1, value - 1))}>−</button><b>{quantity}</b><button type="button" onClick={() => setQuantity((value) => Math.min(50, value + 1))}><Plus size={17} /></button></div>
-      <button className="primary-action" type="button" onClick={() => onAdd(product, quantity)}><ShoppingBag size={18} />Adicionar ao pedido</button>
+      <button className="primary-action" type="button" disabled={product.status === "Esgotado"} onClick={() => onAdd(product, quantity)}><ShoppingBag size={18} />{product.status === "Esgotado" ? "Esgotado" : "Adicionar ao pedido"}</button>
     </section>
   </div>;
 }

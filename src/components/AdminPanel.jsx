@@ -340,7 +340,7 @@ function ProductManager({ products, categories, reloadStore, showNotice }) {
           <div className="field-row three">
             <label>Status<select value={draft.status} onChange={(event) => change("status", event.target.value)}><option>Disponível</option><option>Esgotado</option></select></label>
             <label className="admin-check"><input type="checkbox" checked={draft.visible !== false} onChange={(event) => change("visible", event.target.checked)} /> Visível no cardápio</label>
-            <label className="admin-check"><input type="checkbox" checked={Boolean(draft.featured)} onChange={(event) => change("featured", event.target.checked)} /> Produto destacado</label>
+            <label className="admin-check"><input type="checkbox" checked={Boolean(draft.featured)} onChange={(event) => change("featured", event.target.checked)} /> Mostrar em “Mais pedidos” na tela inicial</label>
           </div>
           <button className="admin-primary wide" type="submit" disabled={saving}><Save size={17} /> {saving ? "Salvando..." : "Salvar produto"}</button>
         </form>

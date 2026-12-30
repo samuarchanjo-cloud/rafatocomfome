@@ -62,6 +62,7 @@ export default function CustomerAccount({
         <button className="primary-action" disabled={busy}>{busy ? "Entrando..." : "Entrar"}</button>
         <small>Você pode comprar sem conta. O cadastro opcional aparece no checkout.</small>
       </form>
+      <div className="account-actions"><button type="button" onClick={onOpenAdmin}><Shield size={17} />Acesso da loja</button></div>
     </section>;
   }
 
@@ -104,7 +105,7 @@ export default function CustomerAccount({
       </form> : <small>Salve seu perfil antes de adicionar um endereço.</small>}
     </div>
 
-    <div className="account-card">
+    <div className="account-card" id="meus-pedidos">
       <h2><PackageOpen size={20} /> Meus pedidos</h2>
       <div className="customer-orders">
         {account.orders.map((order) => <article key={order.id}>

@@ -7,12 +7,13 @@ import {
   CheckCircle2,
   CreditCard,
   Home,
+  List,
   Lock,
   MapPin,
   MessageCircle,
   Minus,
   Navigation,
-  PackageCheck,
+  ReceiptText,
   Plus,
   Search,
   ShoppingCart,
@@ -24,6 +25,7 @@ import {
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
 import CustomerAccount from "./components/CustomerAccount";
+import { homeHighlights } from "./lib/highlights";
 import { MenuImage, ProductDetails, Recommendations } from "./components/CheckoutExtras";
 import { FALLBACK_BUSINESS_HOURS, FALLBACK_CATEGORIES, PUBLIC_FALLBACKS } from "./menuData";
 import {
@@ -392,7 +394,7 @@ function App() {
   const isCardPayment = ["credito", "debito"].includes(checkout.payment);
   const cardFee = isCardPayment ? (subtotal + deliveryFee) * (Number(store.settings.card_fee_percent) || 0) / 100 : 0;
   const total = subtotal + deliveryFee + cardFee;
-  const currentCategory = visibleCategories.find((category) => category.id === activeCategory);
+  const currentCategory = visibleCategories.find((category) => category.id === activeCategory) || visibleCategories[0];
   const filteredProducts = useMemo(() => {
     const term = normalizeText(search);
     if (!term) return [];
@@ -402,6 +404,8 @@ function App() {
       visibleCategories.find((category) => category.id === product.category)?.name,
     ].some((text) => normalizeText(text).includes(term)));
   }, [search, visibleProducts, visibleCategories]);
+  const highlights = useMemo(() => homeHighlights(visibleProducts, visibleCategories), [visibleProducts, visibleCategories]);
+  const cartQty = Object.fromEntries(cart.map((item) => [item.id, item.qty]));
   const recommendations = useMemo(
     () => recommendProducts(visibleProducts, cart, { storeOpen: status.open }),
     [visibleProducts, cart, status.open],
@@ -410,6 +414,7 @@ function App() {
   function openView(nextView) {
     setSearch("");
     setView(nextView);
+    window.scrollTo(0, 0);
   }
 
   // O botão voltar do celular percorre as telas em vez de sair do cardápio.
@@ -451,7 +456,6 @@ function App() {
         : [...current, { id: product.id, qty: safeQuantity }];
     });
     setSelectedProduct(null);
-    showNotice("Produto adicionado ao carrinho.", "success");
   }
 
   function updateQty(productId, delta) {
@@ -980,6 +984,9 @@ function App() {
     catch (error) { showNotice(error.message, "error"); }
   }
 
+  const rowProps = { cartQty, onAdd: addToCart, onQty: updateQty, onOpen: setSelectedProduct };
+  const categoryChips = (selected) => <nav className="category-chips" aria-label="Categorias">{visibleCategories.map((category) => <button key={category.id} type="button" aria-pressed={category.id === selected} onClick={() => openCategory(category.id)}>{category.name}</button>)}</nav>;
+
   return (
     <div className={view === "admin" ? "app-shell admin-shell" : "app-shell"}>
       {checkoutTestMode && <p role="status">HOMOLOGAÇÃO — pedidos fictícios, sem pagamento ou entrega.</p>}
@@ -1011,20 +1018,19 @@ function App() {
         <button className="brand-button" onClick={() => openView("home")} aria-label="Início"><img src={store.settings.brand_logo_url} alt={store.settings.store_name} /></button>
         <div className="store-chip"><span className={status.open ? "pulse open" : "pulse"} /><div><strong>{status.label}</strong><small>{status.detail}</small></div></div>
         <button className="account-button" onClick={() => openView("account")} aria-label="Minha conta"><UserRound size={21} />{session && <span className="session-dot" />}</button>
-        <button className={`cart-button${cartCount > 0 && cartAttentionActive ? " cart-attention" : ""}`} onClick={() => openView("cart")} aria-label={cartCount > 0 ? `Abrir carrinho, ${cartCount} item(ns)` : "Abrir carrinho"}><ShoppingCart size={22} />{cartCount > 0 && <span>{cartCount}</span>}</button>
       </header>
 
       <main>
-        {view !== "admin" && <section className="search-wrap"><Search size={18} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar produtos" aria-label="Buscar produtos" /></section>}
+        {view === "category" && <section className="search-wrap"><Search size={18} /><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar no cardápio" aria-label="Buscar no cardápio" /></section>}
         {notice && <div className={`notice ${notice.type}`}>{notice.message}</div>}
         {loadingStore && <div className="notice">Carregando cardápio...</div>}
-        {!status.open && view !== "admin" && <ClosedNotice status={status} />}
 
-        {search.trim() && view !== "admin" && <ProductList title="Resultado da busca" products={filteredProducts} onAdd={addToCart} onBack={() => setSearch("")} />}
+        {view === "category" && categoryChips(search.trim() ? null : currentCategory?.id)}
+        {view === "category" && <ProductList title={search.trim() ? "Resultado" : currentCategory?.name || "Cardápio"} products={search.trim() ? filteredProducts : visibleProducts.filter((product) => product.category === currentCategory?.id)} {...rowProps} />}
 
-        {!search.trim() && view === "home" && <><section className="hero"><img src={store.settings.brand_hero_url} alt={`Banner ${store.settings.store_name}`} /></section><section className="category-section"><div className="section-title"><h1>Categorias</h1><span>Escolha sua fome</span></div><div className="category-stack">{visibleCategories.map((category) => <button className="category-banner" key={category.id} type="button" aria-label={`Abrir ${category.name}`} onClick={() => openCategory(category.id)}><MenuImage src={category.banner_url} alt={category.name} /></button>)}</div></section></>}
-
-        {!search.trim() && view === "category" && <ProductList title={currentCategory?.name || "Produtos"} subtitle={currentCategory?.description} products={visibleProducts.filter((product) => product.category === activeCategory)} onAdd={addToCart} onBack={() => setView("home")} />}
+        {view === "home" && <><h1 className="hero"><img src={store.settings.brand_hero_url} alt={store.settings.store_name} /></h1>{categoryChips(null)}
+          {highlights.bestSellers.length > 0 && <section className="home-section"><h2>Mais pedidos</h2><div className="best-sellers">{highlights.bestSellers.map((product) => <ProductCard key={product.id} product={product} {...rowProps} />)}</div></section>}
+          {highlights.toShare.length > 0 && <section className="home-section"><div className="home-heading"><h2>Para dividir</h2><button type="button" onClick={() => openCategory(highlights.toShare[0].category)}>Ver todos os combos</button></div><div className="product-rows">{highlights.toShare.map((product) => <ProductCard key={product.id} product={product} {...rowProps} />)}</div></section>}</>}
 
         {!search.trim() && view === "cart" && <CartView cartLines={cartLines} subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} checkout={checkout} status={status} recommendations={recommendations} onOpenRecommendation={setSelectedProduct} onQty={updateQty} onRemove={(id) => setCart((current) => current.filter((item) => item.id !== id))} onCheckout={() => status.open ? setView("checkout") : showNotice(`Estamos fechados. Próxima abertura: ${status.nextLabel}.`, "error")} onBack={() => setView("home")} />}
 
@@ -1043,22 +1049,32 @@ function App() {
 
       <ProductDetails key={selectedProduct?.id} product={selectedProduct} onClose={() => setSelectedProduct(null)} onAdd={addToCart} />
 
-      <nav className="bottom-nav">
-        <button className={view === "home" ? "active" : ""} onClick={() => { setSearch(""); setView("home"); }}><Home size={21} /><span>Início</span></button>
-        <button onClick={() => { setSearch(""); setView("home"); window.setTimeout(() => document.querySelector(".category-section")?.scrollIntoView({ behavior: "smooth" }), 0); }}><PackageCheck size={21} /><span>Categorias</span></button>
-        <button className={view === "cart" ? "active" : ""} onClick={() => { setSearch(""); setView("cart"); }}><ShoppingCart size={21} /><span>Carrinho</span></button>
-        <button className={view === "admin" ? "active" : ""} onClick={() => { setSearch(""); setView("admin"); }}><Lock size={21} /><span>Admin</span></button>
+      {cartCount > 0 && ["home", "category", "account"].includes(view) && <div className="cart-bar"><button className={`cart-button${cartCount > 0 && cartAttentionActive ? " cart-attention" : ""}`} type="button" onClick={() => openView("cart")}><ShoppingCart size={22} /><span>Ver carrinho · {cartCount} {cartCount === 1 ? "item" : "itens"}</span><strong>{money(subtotal)}</strong></button></div>}
+
+      <nav className="bottom-nav" aria-label="Menu">
+        <button className={view === "home" ? "active" : ""} onClick={() => openView("home")}><Home size={21} /><span>Início</span></button>
+        <button className={view === "category" ? "active" : ""} onClick={() => openCategory(currentCategory?.id)}><List size={21} /><span>Cardápio</span></button>
+        <button className={view === "account" ? "active" : ""} onClick={() => { openView("account"); window.setTimeout(() => document.querySelector("#meus-pedidos")?.scrollIntoView(), 0); }}><ReceiptText size={21} /><span>Meus pedidos</span></button>
       </nav>
     </div>
   );
 }
 
-function ClosedNotice({ status }) {
-  return <div className="closed-notice"><Lock size={19} /><div><strong>Estamos fechados para pedidos</strong><span>Você pode consultar o cardápio. Próxima abertura: {status.nextLabel}.</span></div></div>;
+function ProductList({ title, products, ...rowProps }) {
+  const summary = products.length > 0 && `${products.length} ${products.length === 1 ? "opção" : "opções"} a partir de ${money(Math.min(...products.map((product) => Number(product.price))))}`;
+  return <section className="products-view"><div className="section-title"><h1>{title}</h1>{summary && <span>{summary}</span>}</div><div className="product-rows">{products.map((product) => <ProductCard key={product.id} product={product} {...rowProps} />)}</div>{products.length === 0 && <p className="empty">Nenhum produto encontrado.</p>}</section>;
 }
 
-function ProductList({ title, subtitle, products, onAdd, onBack }) {
-  return <section className="products-view"><button className="back-button" onClick={onBack}><ArrowLeft size={18} />Voltar</button><div className="section-title"><h1>{title}</h1>{subtitle && <span>{subtitle}</span>}</div><div className="product-grid">{products.map((product) => <article className={isSoldOut(product) ? "product-card soldout" : "product-card"} key={product.id}><MenuImage src={product.image} alt={product.name} /><div className="product-info"><div className="product-heading"><strong>{product.name}</strong><span className={isSoldOut(product) ? "status" : "status available"}>{product.status}</span></div><p>{product.description}</p><div className="product-action"><div className="price-block"><strong>{money(product.price)}</strong>{product.featured && <small>Destaque</small>}</div><button disabled={isSoldOut(product)} onClick={() => onAdd(product)}><Plus size={18} />Adicionar</button></div></div></article>)}</div>{products.length === 0 && <p className="empty">Nenhum produto encontrado.</p>}</section>;
+function ProductCard({ product, cartQty, onAdd, onQty, onOpen }) {
+  const qty = cartQty[product.id] || 0;
+  const soldOut = isSoldOut(product);
+  return <article className={soldOut ? "product-card soldout" : "product-card"}><MenuImage src={product.image} alt="" /><div className="product-info">
+    <h3><button type="button" className="product-open" onClick={() => onOpen(product)}>{product.name}</button></h3>
+    <p>{product.description}</p>
+    <div className="product-action"><strong>{money(product.price)}</strong>{soldOut ? <span className="status">Esgotado</span> : <div className={qty ? "stepper filled" : "stepper"}>
+      {qty > 0 && <><button type="button" onClick={() => onQty(product.id, -1)} aria-label={`Tirar ${product.name}`}><Minus size={20} /></button><b aria-live="polite">{qty}</b></>}
+      <button type="button" className="add" disabled={qty >= 50} onClick={() => onAdd(product)} aria-label={`Adicionar ${product.name}`}><Plus size={22} /></button></div>}</div>
+  </div></article>;
 }
 
 function CartView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment, total, checkout, status, recommendations, onOpenRecommendation, onQty, onRemove, onCheckout, onBack }) {
