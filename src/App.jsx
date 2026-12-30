@@ -7,12 +7,13 @@ import {
   CheckCircle2,
   CreditCard,
   Home,
+  List,
   Lock,
   MapPin,
   MessageCircle,
   Minus,
   Navigation,
-  PackageCheck,
+  ReceiptText,
   Plus,
   Search,
   ShoppingCart,
@@ -24,6 +25,7 @@ import {
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
 import CustomerAccount from "./components/CustomerAccount";
+import { homeHighlights } from "./lib/highlights";
 import { MenuImage, ProductDetails, Recommendations } from "./components/CheckoutExtras";
 import { FALLBACK_BUSINESS_HOURS, FALLBACK_CATEGORIES, PUBLIC_FALLBACKS } from "./menuData";
 import {
@@ -40,7 +42,7 @@ import { getBusinessStatus } from "./lib/businessHours";
 import { evaluateOrderDelivery } from "./lib/delivery";
 import { locateDeliveryAddress } from "./lib/geocodingProvider";
 import { isTrustedDeliveryLocation, requestDeviceGps } from "./lib/location";
-import { checkoutDraft, rebuildCartFromOrder, recommendProducts, savedAddressToCheckout, invalidateEditedAddress, saveOptionalCheckoutAddress } from "./lib/customer";
+import { checkoutDraft, rebuildCartFromOrder, recommendProducts, savedAddressLocation, savedAddressToCheckout, invalidateEditedAddress, saveOptionalCheckoutAddress } from "./lib/customer";
 import { createPostalZoneLocation } from "./lib/postalZone";
 import {
   checkIsAdmin,
@@ -52,6 +54,8 @@ import {
   loadStoreData,
   onAuthChange,
   placeOrder,
+  requestPasswordReset,
+  updatePassword,
   recoverOrder,
   saveCustomerAddress,
   saveCustomerProfile,
@@ -122,6 +126,14 @@ function publicProducts(products) {
   return products.filter((product) => product.visible !== false);
 }
 
+function friendlyPasswordError(error) {
+  if (error?.status === 429) return "Muitos pedidos em pouco tempo. Aguarde alguns minutos e tente novamente.";
+  if (error?.code === "same_password") return "A nova senha precisa ser diferente da anterior.";
+  if (error?.code === "weak_password") return "Escolha uma senha mais forte, com letras e números.";
+  if (error?.name === "AuthSessionMissingError" || error?.status === 401 || error?.status === 403) return "Este link expirou. Peça outro em “Esqueci minha senha”.";
+  return "Não foi possível concluir agora. Tente novamente ou fale com a loja.";
+}
+
 function friendlyOrderError(error) {
   const message = `${error?.code || ""} ${error?.message || ""} ${error?.details || ""}`;
   if (/AUTH_REQUIRED|JWT|refresh_token|session.*expired/i.test(message)) return "Sua sessão expirou ou não pôde ser validada. Entre novamente em Minha conta e volte ao checkout. Seu carrinho foi mantido.";
@@ -163,6 +175,7 @@ function App() {
   const [notice, setNotice] = useState(null);
   const [now, setNow] = useState(() => new Date());
   const [session, setSession] = useState(null);
+  const [recoveringPassword, setRecoveringPassword] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [adminAuthorized, setAdminAuthorized] = useState(false);
   const [adminAccessError, setAdminAccessError] = useState("");
@@ -205,6 +218,8 @@ function App() {
   const [accountLoading, setAccountLoading] = useState(false);
   const [accountPassword, setAccountPassword] = useState("");
   const geocodingAbortRef = useRef(null);
+  const savedAddressAppliedRef = useRef(false);
+  const returnToCheckoutRef = useRef(false);
 
   const showNotice = useCallback((message, type = "info") => {
     setNotice({ message, type });
@@ -223,6 +238,14 @@ function App() {
     } finally {
       setLoadingStore(false);
     }
+  }, [showNotice]);
+
+  // O link de nova senha volta com o erro no endereço quando venceu ou já foi usado.
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.hash.slice(1)).get("error_code")) return;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    setView("account");
+    showNotice("Este link expirou ou já foi usado. Peça outro em “Esqueci minha senha”.", "error");
   }, [showNotice]);
 
   const reloadAccount = useCallback(async () => {
@@ -251,7 +274,13 @@ function App() {
 
   useEffect(() => {
     reloadStore().catch(() => {});
-    const stopAuth = onAuthChange(setSession);
+    const stopAuth = onAuthChange((nextSession, recovering) => {
+      setSession(nextSession);
+      if (!nextSession) setRecoveringPassword(false);
+      if (!recovering) return;
+      setRecoveringPassword(true);
+      setView("account");
+    });
     getSession().then(setSession).catch(() => setAuthLoading(false));
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
     return () => {
@@ -286,7 +315,19 @@ function App() {
     };
   }, [session]);
 
-  useEffect(() => { reloadAccount().catch(() => {}); }, [reloadAccount]);
+  // O pedido pode ter criado perfil, endereço e histórico: recarrega também quando a confirmação chega.
+  useEffect(() => { reloadAccount().catch(() => {}); }, [reloadAccount, receipt?.id]);
+
+  // Quem tem conta chega ao checkout com o endereço padrão já aplicado, uma vez por pedido.
+  useEffect(() => {
+    if (view !== "checkout" || !session || loadingStore || savedAddressAppliedRef.current || deliveryLocation) return;
+    const blankForm = checkout.locationFlow === "address" && !checkout.postalCode && !checkout.street;
+    if (checkout.deliveryType !== "entrega" || (checkout.locationFlow && !blankForm)) return;
+    const address = account.addresses.find((item) => item.is_default) || account.addresses[0];
+    if (!address) return;
+    savedAddressAppliedRef.current = true;
+    useSavedAddress(address);
+  }, [view, session, loadingStore, account.addresses, checkout.deliveryType, checkout.locationFlow, deliveryLocation]);
 
   useEffect(() => {
     let debounce;
@@ -392,7 +433,7 @@ function App() {
   const isCardPayment = ["credito", "debito"].includes(checkout.payment);
   const cardFee = isCardPayment ? (subtotal + deliveryFee) * (Number(store.settings.card_fee_percent) || 0) / 100 : 0;
   const total = subtotal + deliveryFee + cardFee;
-  const currentCategory = visibleCategories.find((category) => category.id === activeCategory);
+  const currentCategory = visibleCategories.find((category) => category.id === activeCategory) || visibleCategories[0];
   const filteredProducts = useMemo(() => {
     const term = normalizeText(search);
     if (!term) return [];
@@ -402,14 +443,18 @@ function App() {
       visibleCategories.find((category) => category.id === product.category)?.name,
     ].some((text) => normalizeText(text).includes(term)));
   }, [search, visibleProducts, visibleCategories]);
+  const highlights = useMemo(() => homeHighlights(visibleProducts, visibleCategories), [visibleProducts, visibleCategories]);
+  const cartQty = Object.fromEntries(cart.map((item) => [item.id, item.qty]));
   const recommendations = useMemo(
     () => recommendProducts(visibleProducts, cart, { storeOpen: status.open }),
     [visibleProducts, cart, status.open],
   );
 
   function openView(nextView) {
+    returnToCheckoutRef.current = false;
     setSearch("");
     setView(nextView);
+    window.scrollTo(0, 0);
   }
 
   // O botão voltar do celular percorre as telas em vez de sair do cardápio.
@@ -451,7 +496,6 @@ function App() {
         : [...current, { id: product.id, qty: safeQuantity }];
     });
     setSelectedProduct(null);
-    showNotice("Produto adicionado ao carrinho.", "success");
   }
 
   function updateQty(productId, delta) {
@@ -466,10 +510,10 @@ function App() {
       setDeliveryLocation(null);
       setAddressValidationStatus({ type: "idle", message: "" });
     }
+    if (field === "deliveryType") savedAddressAppliedRef.current = false;
     setCheckout((current) => {
       const next = { ...current, [field]: value };
       if (changesValidatedManualAddress || field === "deliveryType") next.deliveryMode = "own_delivery";
-      if (changesValidatedManualAddress) next.customerAddressId = null;
       if (field === "deliveryType") Object.assign(next, { locationFlow: null, customerAddressId: null });
       if (field === "locationFlow") Object.assign(next, { customerAddressId: null, deliveryMode: "own_delivery" });
       if (field === "payment" && value !== "dinheiro") Object.assign(next, { needsChange: false, changeFor: "" });
@@ -479,7 +523,10 @@ function App() {
   }
 
   async function resolveDeliveryCoordinates(coordinates) {
-    const route = await quoteDeliveryRoute(coordinates);
+    const route = await quoteDeliveryRoute(coordinates).catch((error) => {
+      if (error.code === "AUTH_REQUIRED") throw error;
+      throw new Error("Não foi possível calcular a entrega agora. Tente novamente.");
+    });
     const location = {
       ...coordinates,
       km: Number(route.distanceKm),
@@ -568,7 +615,7 @@ function App() {
     setDeliveryLocation(null);
     const fields = savedAddressToCheckout(address);
     setCheckout((current) => ({
-      ...current, ...fields, locationFlow: "saved", customerAddressId: address.id,
+      ...current, ...fields, deliveryType: "entrega", locationFlow: "saved", customerAddressId: address.id,
       deliveryMode: "own_delivery", saveAddress: false,
     }));
     // Manual addresses (including postal exceptions) must be resolved from their
@@ -579,8 +626,9 @@ function App() {
       accuracy: address.location_accuracy, geocodingSource: address.geocoding_source || null,
     };
     if (address.location_source !== "gps" || !isTrustedDeliveryLocation(gps)) {
-      setCheckout((current) => ({ ...current, locationFlow: validateDeliveryAddressFields(fields) ? "address" : "saved", customerAddressId: null, saveAddress: false }));
-      await validateDeliveryAddress(fields);
+      // Cadastro incompleto abre o formulário e, depois de completado, corrige o endereço salvo.
+      if (validateDeliveryAddressFields(fields)) setCheckout((current) => ({ ...current, locationFlow: "address", saveAddress: true }));
+      await validateDeliveryAddress(fields, savedAddressLocation(address));
       return;
     }
     setAddressValidationStatus({ type: "loading", message: "Recalculando a entrega para o endereço salvo..." });
@@ -593,7 +641,14 @@ function App() {
     }
   }
 
+  function recalculateDelivery() {
+    const saved = checkout.locationFlow === "saved" && account.addresses.find((item) => item.id === checkout.customerAddressId);
+    return saved ? useSavedAddress(saved) : validateDeliveryAddress();
+  }
+
   function editSavedAddress(address) {
+    // A consulta do CEP não pode trocar a rua que o cliente salvou.
+    restoredPostalCodeRef.current = postalCodeDigits(address.postcode);
     geocodingAbortRef.current?.abort();
     setValidatingAddress(false);
     setDeliveryLocation(null);
@@ -608,7 +663,7 @@ function App() {
     }));
   }
 
-  async function validateDeliveryAddress(address = checkout) {
+  async function validateDeliveryAddress(address = checkout, savedLocation = null) {
     const validationMessage = validateDeliveryAddressFields(address);
     if (validationMessage) {
       setAddressValidationStatus({ type: "error", message: validationMessage });
@@ -646,6 +701,10 @@ function App() {
         maximumCandidateDistanceKm: Number.isFinite(maximumDeliveryDistanceKm)
           ? Math.max(maximumDeliveryDistanceKm * 2, maximumDeliveryDistanceKm + 2)
           : undefined,
+      }).catch((error) => {
+        // Mapa fora do ar ou sem a rua: vale a posição já confirmada deste endereço.
+        if (savedLocation && ["ADDRESS_NOT_PRECISE", "GEOCODING_UNAVAILABLE"].includes(error.code)) return savedLocation;
+        throw error;
       });
       if (controller.signal.aborted) return;
       if (!isTrustedDeliveryLocation(coordinates)) {
@@ -697,7 +756,8 @@ function App() {
     setValidatingAddress(false);
     setDeliveryLocation(null);
     setAddressValidationStatus({ type: "idle", message: "" });
-    setCheckout((current) => ({ ...current, locationFlow: "address", customerAddressId: null, deliveryMode: "own_delivery" }));
+    if (checkout.street) restoredPostalCodeRef.current = postalCodeDigits(checkout.postalCode);
+    setCheckout((current) => ({ ...current, locationFlow: "address", deliveryMode: "own_delivery" }));
     window.setTimeout(() => document.getElementById("delivery-number")?.focus(), 0);
   }
 
@@ -749,9 +809,10 @@ function App() {
   }
 
   function customerAddressPayload() {
+    const saved = account.addresses.find((item) => item.id === checkout.customerAddressId);
     return {
       id: checkout.customerAddressId || undefined,
-      label: "Casa",
+      label: saved?.label || "Casa",
       street: checkout.street,
       number: checkout.number,
       complement: checkout.complement,
@@ -765,7 +826,7 @@ function App() {
       location_source: deliveryLocation?.locationSource || (checkout.locationFlow === "gps" ? "gps" : "address"),
       location_accuracy: deliveryLocation?.accuracy ?? null,
       geocoding_source: deliveryLocation?.geocodingSource || (deliveryLocation?.source === "gps" ? null : deliveryLocation?.source),
-      is_default: true,
+      is_default: saved ? saved.is_default : true,
     };
   }
 
@@ -809,7 +870,8 @@ function App() {
         return null;
       }
     }
-    return checkout.deliveryType === "entrega" && checkout.locationFlow === "saved" ? checkout.customerAddressId || null : null;
+    // O servidor recusa o vínculo se as coordenadas mudarem; só o GPS salvo as repete sem recalcular.
+    return checkout.deliveryType === "entrega" && checkout.locationFlow === "saved" && deliveryLocation?.locationSource === "gps" ? checkout.customerAddressId || null : null;
   }
 
   async function finishOrder(event) {
@@ -828,9 +890,9 @@ function App() {
       : "";
     if (addressValidationMessage) return showNotice(addressValidationMessage, "error");
     if (checkout.deliveryType === "entrega" && !isTrustedDeliveryLocation(deliveryLocation)) {
-      if (checkout.locationFlow === "address") {
+      if (["address", "saved"].includes(checkout.locationFlow)) {
         showNotice("Calculando a entrega. Confira a taxa e toque em enviar novamente.");
-        if (!validatingAddress) await validateDeliveryAddress();
+        if (!validatingAddress) await recalculateDelivery();
         return;
       }
       return showNotice("Confirme o local de entrega antes de finalizar.", "error");
@@ -910,6 +972,7 @@ function App() {
     setCart([]);
     setView("home");
     localStorage.removeItem(CHECKOUT_STORAGE_KEY);
+    savedAddressAppliedRef.current = false;
     setCheckout(EMPTY_CHECKOUT);
     setDeliveryLocation(null);
     setAccountPassword("");
@@ -940,11 +1003,24 @@ function App() {
     try {
       const nextSession = await signIn(email, password);
       setSession(nextSession);
+      setCheckout((current) => ({ ...current, accountChoice: "guest" }));
+      if (returnToCheckoutRef.current) setView("checkout");
+      returnToCheckoutRef.current = false;
       showNotice("Conta acessada com sucesso.", "success");
     } catch (error) {
       showNotice(error.message === "Invalid login credentials" ? "E-mail ou senha inválidos." : error.message, "error");
       throw error;
     }
+  }
+
+  async function sendPasswordReset(email) {
+    try { await requestPasswordReset(email); }
+    catch (error) { showNotice(friendlyPasswordError(error), "error"); throw error; }
+  }
+
+  async function saveNewPassword(password) {
+    try { await updatePassword(password); setRecoveringPassword(false); showNotice("Senha alterada. Você já está na sua conta.", "success"); }
+    catch (error) { showNotice(friendlyPasswordError(error), "error"); throw error; }
   }
 
   async function saveProfileFromAccount(profile) {
@@ -980,6 +1056,9 @@ function App() {
     catch (error) { showNotice(error.message, "error"); }
   }
 
+  const rowProps = { cartQty, onAdd: addToCart, onQty: updateQty, onOpen: setSelectedProduct };
+  const categoryChips = (selected) => <nav className="category-chips" aria-label="Categorias">{visibleCategories.map((category) => <button key={category.id} type="button" aria-pressed={category.id === selected} onClick={() => openCategory(category.id)}>{category.name}</button>)}</nav>;
+
   return (
     <div className={view === "admin" ? "app-shell admin-shell" : "app-shell"}>
       {checkoutTestMode && <p role="status">HOMOLOGAÇÃO — pedidos fictícios, sem pagamento ou entrega.</p>}
@@ -1011,26 +1090,25 @@ function App() {
         <button className="brand-button" onClick={() => openView("home")} aria-label="Início"><img src={store.settings.brand_logo_url} alt={store.settings.store_name} /></button>
         <div className="store-chip"><span className={status.open ? "pulse open" : "pulse"} /><div><strong>{status.label}</strong><small>{status.detail}</small></div></div>
         <button className="account-button" onClick={() => openView("account")} aria-label="Minha conta"><UserRound size={21} />{session && <span className="session-dot" />}</button>
-        <button className={`cart-button${cartCount > 0 && cartAttentionActive ? " cart-attention" : ""}`} onClick={() => openView("cart")} aria-label={cartCount > 0 ? `Abrir carrinho, ${cartCount} item(ns)` : "Abrir carrinho"}><ShoppingCart size={22} />{cartCount > 0 && <span>{cartCount}</span>}</button>
       </header>
 
       <main>
-        {view !== "admin" && <section className="search-wrap"><Search size={18} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar produtos" aria-label="Buscar produtos" /></section>}
+        {view === "category" && <section className="search-wrap"><Search size={18} /><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar no cardápio" aria-label="Buscar no cardápio" /></section>}
         {notice && <div className={`notice ${notice.type}`}>{notice.message}</div>}
         {loadingStore && <div className="notice">Carregando cardápio...</div>}
-        {!status.open && view !== "admin" && <ClosedNotice status={status} />}
 
-        {search.trim() && view !== "admin" && <ProductList title="Resultado da busca" products={filteredProducts} onAdd={addToCart} onBack={() => setSearch("")} />}
+        {view === "category" && categoryChips(search.trim() ? null : currentCategory?.id)}
+        {view === "category" && <ProductList title={search.trim() ? "Resultado" : currentCategory?.name || "Cardápio"} products={search.trim() ? filteredProducts : visibleProducts.filter((product) => product.category === currentCategory?.id)} {...rowProps} />}
 
-        {!search.trim() && view === "home" && <><section className="hero"><img src={store.settings.brand_hero_url} alt={`Banner ${store.settings.store_name}`} /></section><section className="category-section"><div className="section-title"><h1>Categorias</h1><span>Escolha sua fome</span></div><div className="category-stack">{visibleCategories.map((category) => <button className="category-banner" key={category.id} type="button" aria-label={`Abrir ${category.name}`} onClick={() => openCategory(category.id)}><MenuImage src={category.banner_url} alt={category.name} /></button>)}</div></section></>}
-
-        {!search.trim() && view === "category" && <ProductList title={currentCategory?.name || "Produtos"} subtitle={currentCategory?.description} products={visibleProducts.filter((product) => product.category === activeCategory)} onAdd={addToCart} onBack={() => setView("home")} />}
+        {view === "home" && <><h1 className="hero"><img src={store.settings.brand_hero_url} alt={store.settings.store_name} /></h1>{categoryChips(null)}
+          {highlights.bestSellers.length > 0 && <section className="home-section"><h2>Mais pedidos</h2><div className="best-sellers">{highlights.bestSellers.map((product) => <ProductCard key={product.id} product={product} {...rowProps} />)}</div></section>}
+          {highlights.toShare.length > 0 && <section className="home-section"><div className="home-heading"><h2>Para dividir</h2><button type="button" onClick={() => openCategory(highlights.toShare[0].category)}>Ver todos os combos</button></div><div className="product-rows">{highlights.toShare.map((product) => <ProductCard key={product.id} product={product} {...rowProps} />)}</div></section>}</>}
 
         {!search.trim() && view === "cart" && <CartView cartLines={cartLines} subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} checkout={checkout} status={status} recommendations={recommendations} onOpenRecommendation={setSelectedProduct} onQty={updateQty} onRemove={(id) => setCart((current) => current.filter((item) => item.id !== id))} onCheckout={() => status.open ? setView("checkout") : showNotice(`Estamos fechados. Próxima abertura: ${status.nextLabel}.`, "error")} onBack={() => setView("home")} />}
 
-        {!search.trim() && view === "checkout" && <CheckoutView cartLines={cartLines} subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} checkout={checkout} setCheckoutField={setCheckoutField} finishOrder={finishOrder} deliveryLocation={deliveryLocation} deliveryAssessment={deliveryAssessment} deliveryAllowed={deliveryAllowed} postalCodeStatus={postalCodeStatus} addressValidationStatus={addressValidationStatus} validateDeliveryAddress={validateDeliveryAddress} validatingAddress={validatingAddress} reviewDeliveryAddress={reviewDeliveryAddress} changeDeliveryLocation={changeDeliveryLocation} status={status} whatsappNumber={store.settings.whatsapp_number} submitting={submittingOrder} pendingAttempt={Boolean(attempt?.payload)} onResume={resumeAttempt} session={session} addresses={account.addresses} onUseSavedAddress={useSavedAddress} onEditSavedAddress={editSavedAddress} onUseGps={useDeviceLocation} onUseManual={chooseManualAddress} gpsLoading={gpsLoading} accountPassword={accountPassword} setAccountPassword={setAccountPassword} recommendations={recommendations} onOpenRecommendation={setSelectedProduct} onBack={() => setView("cart")} />}
+        {!search.trim() && view === "checkout" && <CheckoutView cartLines={cartLines} subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} checkout={checkout} setCheckoutField={setCheckoutField} finishOrder={finishOrder} deliveryLocation={deliveryLocation} deliveryAssessment={deliveryAssessment} deliveryAllowed={deliveryAllowed} postalCodeStatus={postalCodeStatus} addressValidationStatus={addressValidationStatus} validateDeliveryAddress={validateDeliveryAddress} validatingAddress={validatingAddress} reviewDeliveryAddress={reviewDeliveryAddress} changeDeliveryLocation={changeDeliveryLocation} status={status} whatsappNumber={store.settings.whatsapp_number} submitting={submittingOrder} pendingAttempt={Boolean(attempt?.payload)} onResume={resumeAttempt} session={session} addresses={account.addresses} onUseSavedAddress={useSavedAddress} onEditSavedAddress={editSavedAddress} onRecalculate={recalculateDelivery} onLogin={() => { openView("account"); returnToCheckoutRef.current = true; }} onUseGps={useDeviceLocation} onUseManual={chooseManualAddress} gpsLoading={gpsLoading} accountPassword={accountPassword} setAccountPassword={setAccountPassword} recommendations={recommendations} onOpenRecommendation={setSelectedProduct} onBack={() => setView("cart")} />}
 
-        {!search.trim() && view === "account" && <CustomerAccount session={session} account={account} loading={accountLoading} adminAuthorized={adminAuthorized} onBack={() => setView("home")} onLogin={loginCustomer} onSignOut={logoutAdmin} onSaveProfile={saveProfileFromAccount} onSaveAddress={saveAddressFromAccount} onDeleteAddress={removeAddressFromAccount} onUseAddress={(address) => { setView("checkout"); useSavedAddress(address); }} onRepeatOrder={repeatOrder} onRecoverOrder={setReceipt} onNewOrder={() => setView("home")} onOpenAdmin={() => setView("admin")} />}
+        {!search.trim() && view === "account" && <CustomerAccount session={session} account={account} loading={accountLoading} adminAuthorized={adminAuthorized} onBack={() => setView("home")} onLogin={loginCustomer} recoveringPassword={recoveringPassword} onForgotPassword={sendPasswordReset} onNewPassword={saveNewPassword} onSignOut={logoutAdmin} onSaveProfile={saveProfileFromAccount} onSaveAddress={saveAddressFromAccount} onDeleteAddress={removeAddressFromAccount} onUseAddress={(address) => { setView("checkout"); useSavedAddress(address); }} onRepeatOrder={repeatOrder} onRecoverOrder={setReceipt} onNewOrder={() => setView("home")} onOpenAdmin={() => setView("admin")} />}
 
         {!search.trim() && view === "admin" && (authLoading
           ? <p className="empty">Verificando sessão...</p>
@@ -1043,29 +1121,39 @@ function App() {
 
       <ProductDetails key={selectedProduct?.id} product={selectedProduct} onClose={() => setSelectedProduct(null)} onAdd={addToCart} />
 
-      <nav className="bottom-nav">
-        <button className={view === "home" ? "active" : ""} onClick={() => { setSearch(""); setView("home"); }}><Home size={21} /><span>Início</span></button>
-        <button onClick={() => { setSearch(""); setView("home"); window.setTimeout(() => document.querySelector(".category-section")?.scrollIntoView({ behavior: "smooth" }), 0); }}><PackageCheck size={21} /><span>Categorias</span></button>
-        <button className={view === "cart" ? "active" : ""} onClick={() => { setSearch(""); setView("cart"); }}><ShoppingCart size={21} /><span>Carrinho</span></button>
-        <button className={view === "admin" ? "active" : ""} onClick={() => { setSearch(""); setView("admin"); }}><Lock size={21} /><span>Admin</span></button>
+      {cartCount > 0 && ["home", "category", "account"].includes(view) && <div className="cart-bar"><button className={`cart-button${cartCount > 0 && cartAttentionActive ? " cart-attention" : ""}`} type="button" onClick={() => openView("cart")}><ShoppingCart size={22} /><span>Ver carrinho · {cartCount} {cartCount === 1 ? "item" : "itens"}</span><strong>{money(subtotal)}</strong></button></div>}
+
+      <nav className="bottom-nav" aria-label="Menu">
+        <button className={view === "home" ? "active" : ""} onClick={() => openView("home")}><Home size={21} /><span>Início</span></button>
+        <button className={view === "category" ? "active" : ""} onClick={() => openCategory(currentCategory?.id)}><List size={21} /><span>Cardápio</span></button>
+        <button className={view === "account" ? "active" : ""} onClick={() => { openView("account"); window.setTimeout(() => document.querySelector("#meus-pedidos")?.scrollIntoView(), 0); }}><ReceiptText size={21} /><span>Meus pedidos</span></button>
       </nav>
     </div>
   );
 }
 
-function ClosedNotice({ status }) {
-  return <div className="closed-notice"><Lock size={19} /><div><strong>Estamos fechados para pedidos</strong><span>Você pode consultar o cardápio. Próxima abertura: {status.nextLabel}.</span></div></div>;
+function ProductList({ title, products, ...rowProps }) {
+  const summary = products.length > 0 && `${products.length} ${products.length === 1 ? "opção" : "opções"} a partir de ${money(Math.min(...products.map((product) => Number(product.price))))}`;
+  return <section className="products-view"><div className="section-title"><h1>{title}</h1>{summary && <span>{summary}</span>}</div><div className="product-rows">{products.map((product) => <ProductCard key={product.id} product={product} {...rowProps} />)}</div>{products.length === 0 && <p className="empty">Nenhum produto encontrado.</p>}</section>;
 }
 
-function ProductList({ title, subtitle, products, onAdd, onBack }) {
-  return <section className="products-view"><button className="back-button" onClick={onBack}><ArrowLeft size={18} />Voltar</button><div className="section-title"><h1>{title}</h1>{subtitle && <span>{subtitle}</span>}</div><div className="product-grid">{products.map((product) => <article className={isSoldOut(product) ? "product-card soldout" : "product-card"} key={product.id}><MenuImage src={product.image} alt={product.name} /><div className="product-info"><div className="product-heading"><strong>{product.name}</strong><span className={isSoldOut(product) ? "status" : "status available"}>{product.status}</span></div><p>{product.description}</p><div className="product-action"><div className="price-block"><strong>{money(product.price)}</strong>{product.featured && <small>Destaque</small>}</div><button disabled={isSoldOut(product)} onClick={() => onAdd(product)}><Plus size={18} />Adicionar</button></div></div></article>)}</div>{products.length === 0 && <p className="empty">Nenhum produto encontrado.</p>}</section>;
+function ProductCard({ product, cartQty, onAdd, onQty, onOpen }) {
+  const qty = cartQty[product.id] || 0;
+  const soldOut = isSoldOut(product);
+  return <article className={soldOut ? "product-card soldout" : "product-card"}><MenuImage src={product.image} alt="" /><div className="product-info">
+    <h3><button type="button" className="product-open" onClick={() => onOpen(product)}>{product.name}</button></h3>
+    <p>{product.description}</p>
+    <div className="product-action"><strong>{money(product.price)}</strong>{soldOut ? <span className="status">Esgotado</span> : <div className={qty ? "stepper filled" : "stepper"}>
+      {qty > 0 && <><button type="button" onClick={() => onQty(product.id, -1)} aria-label={`Tirar ${product.name}`}><Minus size={20} /></button><b aria-live="polite">{qty}</b></>}
+      <button type="button" className="add" disabled={qty >= 50} onClick={() => onAdd(product)} aria-label={`Adicionar ${product.name}`}><Plus size={22} /></button></div>}</div>
+  </div></article>;
 }
 
 function CartView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment, total, checkout, status, recommendations, onOpenRecommendation, onQty, onRemove, onCheckout, onBack }) {
   return <section className="cart-view"><button className="back-button" onClick={onBack}><ArrowLeft size={18} />Continuar escolhendo</button><div className="section-title"><h1>Carrinho</h1><span>Confira os itens antes de finalizar</span></div>{cartLines.length ? <><div className="cart-list">{cartLines.map((item) => <article className="cart-item" key={item.id}><MenuImage src={item.product.image} alt={item.product.name} /><div><strong>{item.product.name}</strong><span>{money(item.product.price)} cada</span><div className="qty-row"><button onClick={() => onQty(item.id, -1)} aria-label="Diminuir"><Minus size={16} /></button><b>{item.qty}</b><button onClick={() => onQty(item.id, 1)} aria-label="Aumentar"><Plus size={16} /></button><button className="ghost-danger" onClick={() => onRemove(item.id)} aria-label="Remover"><Trash2 size={16} /></button></div></div><strong>{money(item.lineTotal)}</strong></article>)}</div><Recommendations products={recommendations} onOpen={onOpenRecommendation} /><Totals subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} deliveryType={checkout.deliveryType} /><button className="primary-action" disabled={!status.open} onClick={onCheckout}>{status.open ? "Finalizar pedido" : "Fechado para pedidos"}</button>{!status.open && <p className="action-help">Próxima abertura: {status.nextLabel}.</p>}</> : <p className="empty">Seu carrinho está vazio.</p>}</section>;
 }
 
-function CheckoutView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment, total, checkout, setCheckoutField, finishOrder, deliveryLocation, deliveryAssessment, deliveryAllowed, postalCodeStatus, addressValidationStatus, validateDeliveryAddress, validatingAddress, reviewDeliveryAddress, changeDeliveryLocation, status, whatsappNumber, submitting, pendingAttempt, onResume, session, addresses, onUseSavedAddress, onEditSavedAddress, onUseGps, onUseManual, gpsLoading, accountPassword, setAccountPassword, recommendations, onOpenRecommendation, onBack }) {
+function CheckoutView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment, total, checkout, setCheckoutField, finishOrder, deliveryLocation, deliveryAssessment, deliveryAllowed, postalCodeStatus, addressValidationStatus, validateDeliveryAddress, validatingAddress, reviewDeliveryAddress, changeDeliveryLocation, status, whatsappNumber, submitting, pendingAttempt, onResume, session, addresses, onUseSavedAddress, onEditSavedAddress, onRecalculate, onLogin, onUseGps, onUseManual, gpsLoading, accountPassword, setAccountPassword, recommendations, onOpenRecommendation, onBack }) {
   const needsAddress = checkout.deliveryType === "entrega";
   const blocked = submitting || !status.open;
   const missingStep = !needsAddress || deliveryAllowed || pendingAttempt || !status.open ? ""
@@ -1078,16 +1166,16 @@ function CheckoutView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment
     ? addressValidationStatus.message
     : deliveryAssessment.message;
   const showDeliveryError = needsAddress && !deliveryAssessment.allowed && !deliveryLocation && addressValidationStatus.type === "error";
-  const defaultAddress = addresses.find((address) => address.is_default) || addresses[0];
   return <section className="checkout-view"><button className="back-button" onClick={onBack}><ArrowLeft size={18} />Voltar ao carrinho</button><div className="section-title"><h1>Checkout</h1><span>Validado e enviado pelo WhatsApp</span></div><form className="checkout-form" onSubmit={finishOrder}>
     <div className="option-group"><span>Tipo de entrega</span><div className="segmented"><button type="button" className={needsAddress ? "selected" : ""} onClick={() => setCheckoutField("deliveryType", "entrega")}><Bike size={17} />Entrega</button><button type="button" className={!needsAddress ? "selected" : ""} onClick={() => setCheckoutField("deliveryType", "retirada")}><Store size={17} />Retirada</button></div></div>
+    {!session && <button type="button" className="secondary-action" onClick={onLogin}><UserRound size={18} />Já tenho conta: entrar</button>}
     <div className="checkout-section"><h2>Seus dados</h2><label>Nome<input required autoComplete="name" value={checkout.name} onChange={(event) => setCheckoutField("name", event.target.value)} /></label><label>Telefone<input required inputMode="tel" autoComplete="tel" value={checkout.phone} onChange={(event) => setCheckoutField("phone", event.target.value)} /></label></div>
     {needsAddress && <>
-      {!checkout.locationFlow && defaultAddress && <div className="checkout-section saved-checkout-address"><h2>Entregar em</h2><strong>{defaultAddress.label || "Casa"}</strong><p>{defaultAddress.street}, {defaultAddress.number}</p><small>{[defaultAddress.complement, defaultAddress.neighborhood].filter(Boolean).join(" · ")}</small><div className="saved-checkout-actions"><button type="button" onClick={() => onUseSavedAddress(defaultAddress)}>Usar este endereço</button><button type="button" onClick={() => onEditSavedAddress(defaultAddress)}>Editar</button></div></div>}
-      {!checkout.locationFlow && <LocationQuestion onGps={onUseGps} onManual={onUseManual} gpsLoading={gpsLoading} hasSavedAddress={Boolean(defaultAddress)} />}
-      {checkout.locationFlow === "saved" && <div className="checkout-section"><h2>Endereço selecionado</h2><p>{composeDeliveryAddress(checkout)}</p><button type="button" onClick={reviewDeliveryAddress}>Revisar endereço</button><button type="button" onClick={changeDeliveryLocation}>Escolher outro endereço</button></div>}
+      {!checkout.locationFlow && addresses.map((address) => <div className="checkout-section saved-checkout-address" key={address.id}><h2>Entregar em</h2><strong>{address.label || "Casa"}</strong><p>{address.street}, {address.number}</p><small>{[address.complement, address.neighborhood].filter(Boolean).join(" · ")}</small><div className="saved-checkout-actions"><button type="button" onClick={() => onUseSavedAddress(address)}>Usar este endereço</button><button type="button" onClick={() => onEditSavedAddress(address)}>Editar</button></div></div>)}
+      {!checkout.locationFlow && <LocationQuestion onGps={onUseGps} onManual={onUseManual} gpsLoading={gpsLoading} hasSavedAddress={addresses.length > 0} />}
+      {checkout.locationFlow === "saved" && <div className="checkout-section"><h2>Endereço selecionado</h2><p>{composeDeliveryAddress(checkout)}</p><div className="saved-checkout-actions">{["error", "unavailable"].includes(addressValidationStatus.type) && <button type="button" onClick={onRecalculate}>Tentar novamente</button>}<button type="button" onClick={reviewDeliveryAddress}>Revisar endereço</button><button type="button" onClick={changeDeliveryLocation}>Escolher outro endereço</button></div></div>}
       {checkout.locationFlow === "gps" && <div className="checkout-section gps-address-section"><h2>Endereço de entrega</h2>{gpsLoading && <div className="location-progress"><Navigation size={20} /><strong>Obtendo localização precisa...</strong></div>}{addressValidationStatus.type === "gps-error" && <div className="gps-fallback-panel"><strong>{addressValidationStatus.message}</strong><div><button type="button" onClick={onUseGps}>Tentar novamente</button><button type="button" onClick={() => onUseManual({ preserveFields: true })}>Usar endereço manual</button></div></div>}{deliveryLocation && <><label>Rua<input required autoComplete="address-line1" value={checkout.street} onChange={(event) => setCheckoutField("street", event.target.value)} /></label><div className="address-row"><label>Número<input id="delivery-number" required inputMode="numeric" value={checkout.number} onChange={(event) => setCheckoutField("number", event.target.value)} /></label><label>Complemento / referência<input autoComplete="address-line2" placeholder="Ex.: bloco, apartamento, casa, portão azul..." value={checkout.complement} onChange={(event) => setCheckoutField("complement", event.target.value)} /></label></div></>}</div>}
-      {checkout.locationFlow === "address" && <div className="checkout-section"><h2>Endereço de entrega</h2><label>CEP<input id="delivery-postal-code" required inputMode="numeric" autoComplete="postal-code" value={checkout.postalCode} onChange={(event) => setCheckoutField("postalCode", formatPostalCode(event.target.value))} /></label>
+      {checkout.locationFlow === "address" && <div className="checkout-section"><h2>Endereço de entrega</h2>{addresses.length > 0 && <div className="saved-checkout-actions"><button type="button" onClick={changeDeliveryLocation}>Usar endereço salvo</button></div>}<label>CEP<input id="delivery-postal-code" required inputMode="numeric" autoComplete="postal-code" value={checkout.postalCode} onChange={(event) => setCheckoutField("postalCode", formatPostalCode(event.target.value))} /></label>
         {postalCodeStatus.message && <small className={`address-helper ${postalCodeStatus.type}`}>{postalCodeStatus.message}</small>}
         <div className="address-row"><label>Rua<input required autoComplete="address-line1" value={checkout.street} onChange={(event) => setCheckoutField("street", event.target.value)} /></label><label>Número<input id="delivery-number" required inputMode="numeric" value={checkout.number} onChange={(event) => setCheckoutField("number", event.target.value)} /></label></div>
         <label>Complemento<input autoComplete="address-line2" placeholder="Ex.: bloco, apartamento, casa, portão azul..." value={checkout.complement} onChange={(event) => setCheckoutField("complement", event.target.value)} /></label>

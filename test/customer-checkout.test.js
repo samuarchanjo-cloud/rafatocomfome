@@ -89,3 +89,25 @@ test("Uber permanece validado financeiramente pela RPC anterior e é exposto com
   assert.match(app, /Taxa da loja: R\$ 0,00/);
   assert.match(app, /Uber pago separadamente pelo cliente/);
 });
+
+test("conta recarrega após o pedido e o endereço padrão entra sozinho no checkout", async () => {
+  const [app, view] = await Promise.all([
+    readFile(appUrl, "utf8"), readFile(new URL("../src/components/CustomerAccount.jsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(app, /reloadAccount\(\)\.catch\(\(\) => \{\}\); \}, \[reloadAccount, receipt\?\.id\]\)/);
+  assert.match(app, /savedAddressAppliedRef\.current = true;\s+useSavedAddress\(address\)/);
+  assert.match(app, /Já tenho conta: entrar/);
+  assert.match(view, /validateDeliveryAddressFields\(savedAddressToCheckout\(address\)\)/);
+});
+
+test("recuperação de senha: só a aba do link pede a nova senha e os erros são claros", async () => {
+  const [app, api, client] = await Promise.all([readFile(appUrl, "utf8"), readFile(apiUrl, "utf8"), readFile(clientUrl, "utf8")]);
+  assert.match(api, /event === "PASSWORD_RECOVERY" && openedFromRecoveryLink/);
+  assert.ok(client.indexOf("openedFromRecoveryLink =") < client.indexOf("createClient(supabaseUrl"));
+  const start = app.indexOf("function friendlyPasswordError(");
+  const friendly = new Function(`${app.slice(start, app.indexOf("function friendlyOrderError("))}; return friendlyPasswordError;`)();
+  assert.match(friendly({ status: 429 }), /Aguarde/);
+  assert.match(friendly({ status: 422, code: "same_password" }), /diferente/);
+  assert.match(friendly({ name: "AuthSessionMissingError", status: 400 }), /link expirou/);
+  assert.match(friendly({ status: 400, code: "email_address_not_authorized" }), /fale com a loja/);
+});

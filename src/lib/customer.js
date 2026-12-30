@@ -1,3 +1,5 @@
+import { isTrustedDeliveryLocation } from "./location.js";
+
 const AVAILABLE_STATUS = new Set(["disponivel", "disponível"]);
 
 function normalizedStatus(value) {
@@ -56,6 +58,15 @@ export function savedAddressToCheckout(address) {
     state: address?.state || "",
     reference: address?.reference || "",
   };
+}
+
+/** Posição de um endereço digitado que já foi localizado; editar o endereço apaga as coordenadas. */
+export function savedAddressLocation(address) {
+  const location = {
+    latitude: address?.latitude, longitude: address?.longitude, source: address?.geocoding_source,
+    precision: ["nominatim_street", "postal_code"].includes(address?.geocoding_source) ? "street" : "exact",
+  };
+  return address?.location_source === "address" && isTrustedDeliveryLocation(location) ? location : null;
 }
 
 export function checkoutDraft(checkout, deliveryLocation, view) {

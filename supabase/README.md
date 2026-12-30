@@ -91,6 +91,8 @@ supabase functions deploy delivery-routing
 
 No Dashboard do Supabase, abra **Authentication → Providers → Email** e desative **Confirm email**. Sem essa alteração, o pedido continua podendo ser feito como visitante, mas a nova conta só ganhará sessão depois da confirmação por e-mail e o primeiro endereço não poderá ser associado imediatamente.
 
+Para “Esqueci minha senha” funcionar, configure no Dashboard, em **Authentication**: a **Site URL** e as **Redirect URLs** com o endereço do site (`https://rafatocomfome.vercel.app/`) e um **SMTP** próprio. O e-mail padrão do Supabase só entrega para membros do projeto.
+
 O checkout pergunta explicitamente se a pessoa está no local antes de solicitar `navigator.geolocation`. GPS com precisão pior que 150 metros cai para o fluxo manual. A geocodificação reversa só preenche o formulário: as coordenadas do GPS continuam sendo a fonte usada no cálculo. A função `delivery-routing` recalcula a rota e chama `place_order_v4`; a identidade do cliente vem do JWT validado no servidor, nunca de `customer_id` enviado pelo navegador.
 
 As regras operacionais são configuradas no Admin: até 1,00 km usa a taxa curta; acima de 1,00 km até o limite usa a taxa normal; acima do limite, o checkout oferece Uber Entrega sem adicionar frete ao pedido.

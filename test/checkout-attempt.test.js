@@ -86,7 +86,7 @@ test("uma resposta perdida preserva a chave usada pelo checkout atÃ© a confirmaÃ
     },
     setReceipt: (receipt) => assert.equal(receipt.id, "registered"), setCart() {},
     localStorage: browserStorage(), CHECKOUT_STORAGE_KEY: "draft", EMPTY_CHECKOUT: {},
-    setCheckout() {}, setDeliveryLocation() {}, setAccountPassword() {}, setView() {}, receiptRestoredRef: {},
+    setCheckout() {}, setDeliveryLocation() {}, setAccountPassword() {}, setView() {}, receiptRestoredRef: {}, savedAddressAppliedRef: {},
   });
   await assert.rejects(send(attempt), /connection lost/);
   await send(readCheckoutAttempt(storage));

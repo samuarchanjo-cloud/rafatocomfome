@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { validateDeliveryAddressFields } from '../src/lib/address.js';
 import { isTrustedDeliveryLocation } from '../src/lib/location.js';
-import { savedAddressToCheckout, invalidateEditedAddress, saveOptionalCheckoutAddress } from '../src/lib/customer.js';
+import { savedAddressLocation, savedAddressToCheckout, invalidateEditedAddress, saveOptionalCheckoutAddress } from '../src/lib/customer.js';
 import { createPostalZoneLocation } from '../src/lib/postalZone.js';
 import { placeRoutedOrder } from '../src/lib/routing.js';
 
@@ -107,9 +107,14 @@ test('endereço editado não envia vínculo antigo após falha no salvamento opc
 
 test('GPS salvo mantém vínculo ao usuário; retirada nunca envia ID de endereço', async () => {
   for (const deliveryType of ['entrega', 'retirada']) {
-    const { run } = preparation({ checkout: { deliveryType, locationFlow: 'saved', customerAddressId: 'saved-id' } });
+    const { run } = preparation({ checkout: { deliveryType, locationFlow: 'saved', customerAddressId: 'saved-id' }, deliveryLocation: { locationSource: 'gps' } });
     assert.equal(await run(), deliveryType === 'entrega' ? 'saved-id' : null);
   }
+});
+
+test('endereço salvo por texto é recalculado e segue sem vínculo no pedido', async () => {
+  const { run } = preparation({ checkout: { deliveryType: 'entrega', locationFlow: 'saved', customerAddressId: 'saved-id' }, deliveryLocation: { locationSource: 'address' } });
+  assert.equal(await run(), null);
 });
 
 test('editar rua/número invalida coordenadas; rótulo/complemento mantém localização', () => {
@@ -134,7 +139,7 @@ test('F05: saved postal_zone revalida CEP e obtém taxa atual sem cotar coordena
   let location;
   const context = {
     AbortController, geocodingAbortRef: { current: null },
-    savedAddressToCheckout, validateDeliveryAddressFields, isTrustedDeliveryLocation, createPostalZoneLocation,
+    savedAddressLocation, savedAddressToCheckout, validateDeliveryAddressFields, isTrustedDeliveryLocation, createPostalZoneLocation,
     setCheckout: fn => { checkout = fn(checkout); }, setDeliveryLocation: value => { location = value; },
     setAddressValidationStatus() {}, setValidatingAddress() {},
     validateDeliveryPostalAddress: async fields => { calls.push('postal'); return fields; },
@@ -147,7 +152,13 @@ test('F05: saved postal_zone revalida CEP e obtém taxa atual sem cotar coordena
   assert.deepEqual(calls, ['postal', 'zone']);
   assert.equal(location.source, 'postal_zone');
   assert.equal(location.deliveryFee, 7);
-  assert.equal(checkout.customerAddressId, null);
+  assert.equal(checkout.locationFlow, 'saved');
+  assert.equal(checkout.deliveryType, 'entrega');
+
+  await useSaved({ id: 'saved', street: 'Rua Teste', number: '1', location_source: 'address' });
+  assert.equal(checkout.locationFlow, 'address');
+  assert.equal(checkout.saveAddress, true);
+  assert.equal(checkout.customerAddressId, 'saved');
 });
 
 test('resposta atrasada de rota não restaura endereço substituído', async () => {
@@ -185,6 +196,17 @@ test('endereço manual salvo usa texto atual no geocoder, sem reaproveitar coord
   assert.equal(accepted.latitude, -48.01);
   assert.equal(accepted.locationSource, 'address');
   assert.equal(accepted.geocodingSource, 'nominatim_street');
+
+  // Só quando o mapa falha vale a posição já salva com o endereço.
+  accepted = null;
+  context.locateDeliveryAddress = async () => { throw Object.assign(new Error('mapa'), { code: 'ADDRESS_NOT_PRECISE' }); };
+  await validate(fields);
+  assert.equal(accepted, null);
+  const saved = { latitude: -48.02, longitude: -119.02, location_source: 'address', geocoding_source: 'postal_code' };
+  await validate(fields, savedAddressLocation(saved));
+  assert.equal(accepted.latitude, -48.02);
+  assert.equal(accepted.geocodingSource, 'postal_code');
+  assert.equal(savedAddressLocation({ ...saved, latitude: null, longitude: null }), null);
 });
 
 test('mensagens distinguem sessão, serviço ausente, endereço e resposta desconhecida', () => {

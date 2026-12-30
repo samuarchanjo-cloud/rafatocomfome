@@ -47,7 +47,7 @@ test("alerta do carrinho é recorrente, depende de itens e limpa os timers", asy
   assert.match(app, /cartCount > 0 && cartAttentionActive \? " cart-attention" : ""/);
   assert.match(app, /className=\{`cart-button/);
   assert.match(app, /onClick=\{\(\) => openView\("cart"\)\}/);
-  assert.match(app, /cartCount > 0 && <span>\{cartCount\}<\/span>/);
+  assert.match(app, /Ver carrinho · \{cartCount\}/);
 });
 
 test("animação é breve, não bloqueia o clique e respeita redução de movimento", async () => {
