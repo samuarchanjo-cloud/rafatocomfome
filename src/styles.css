@@ -248,7 +248,7 @@ button:disabled {
 }
 
 .location-choice-buttons button,
-.saved-checkout-address button,
+.saved-checkout-actions button,
 .account-actions button,
 .secondary-action {
   display: flex;
