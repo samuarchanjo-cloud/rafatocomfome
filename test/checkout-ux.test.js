@@ -9,13 +9,14 @@ test("card Pix apresenta os quatro passos na ordem correta somente para Pix", as
   const app = await readFile(appUrl, "utf8");
   const pixCard = app.slice(app.indexOf("function PixPaymentCard"), app.indexOf("function PaymentButton"));
   const labels = [
-    "Copie a chave Pix",
     "Envie seu pedido para o WhatsApp",
+    "Copie a chave Pix",
     "Realize o pagamento",
     "Envie o comprovante",
   ];
 
-  assert.match(app, /checkout\.payment === "pix" && <PixPaymentCard/);
+  assert.match(app, /visibleReceipt\.payment_method === "pix" && <PixPaymentCard/);
+  assert.equal(app.match(/<PixPaymentCard/g).length, 1, "a chave só aparece depois do pedido registrado");
   assert.match(pixCard, /Primeiro envie o pedido\. Depois realize o pagamento\./);
   labels.reduce((lastIndex, label) => {
     const index = pixCard.indexOf(label);
@@ -45,7 +46,7 @@ test("alerta do carrinho é recorrente, depende de itens e limpa os timers", asy
   assert.match(timerEffect, /window\.clearTimeout\(attentionTimeout\)/);
   assert.match(app, /cartCount > 0 && cartAttentionActive \? " cart-attention" : ""/);
   assert.match(app, /className=\{`cart-button/);
-  assert.match(app, /onClick=\{\(\) => setView\("cart"\)\}/);
+  assert.match(app, /onClick=\{\(\) => openView\("cart"\)\}/);
   assert.match(app, /cartCount > 0 && <span>\{cartCount\}<\/span>/);
 });
 

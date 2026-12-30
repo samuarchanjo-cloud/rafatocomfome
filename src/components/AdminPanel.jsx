@@ -245,7 +245,7 @@ function ProductManager({ products, categories, reloadStore, showNotice }) {
     setDraft((current) => ({
       ...current,
       [field]: value,
-      ...(isNew && field === "name" && !current.id ? { id: slugify(value) } : {}),
+      ...(isNew && field === "name" && current.id === slugify(current.name) ? { id: slugify(value) } : {}),
     }));
     setDirty(true);
   }
@@ -375,7 +375,7 @@ function CategoryManager({ categories, reloadStore, showNotice }) {
     setIsNew(!category);
     setDraft(category ? { ...category } : { id: "", name: "", description: "", banner_url: "", sort_order: categories.length + 1, active: true });
   };
-  const change = (field, value) => setDraft((current) => ({ ...current, [field]: value, ...(!current.id && field === "name" ? { id: slugify(value) } : {}) }));
+  const change = (field, value) => setDraft((current) => ({ ...current, [field]: value, ...(isNew && field === "name" && current.id === slugify(current.name) ? { id: slugify(value) } : {}) }));
   async function submit(event) {
     event.preventDefault();
     if (saving) return;

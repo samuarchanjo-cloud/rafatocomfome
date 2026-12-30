@@ -1,5 +1,7 @@
 const VIA_CEP_ENDPOINT = "https://viacep.com.br/ws";
 const NOMINATIM_ENDPOINT = "https://nominatim.openstreetmap.org/search";
+const NOMINATIM_REVERSE_ENDPOINT = "https://nominatim.openstreetmap.org/reverse";
+const CEP_LOCATION_ENDPOINT = "https://cep.awesomeapi.com.br/json";
 const NOMINATIM_REQUEST_INTERVAL_MS = 1_000;
 
 const postalCodeCache = new Map();
@@ -40,7 +42,7 @@ function addressError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-function normalizeText(value) {
+export function normalizeText(value) {
   return String(value || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -237,7 +239,7 @@ async function waitForNominatimRateLimit() {
   lastNominatimRequestAt = Date.now();
 }
 
-function loadNominatimJsonp(parameters, signal) {
+function loadNominatimJsonp(parameters, signal, endpoint) {
   return new Promise((resolve, reject) => {
     const callbackName = `__rafaGeocode_${Date.now()}_${Math.random().toString(36).slice(2)}`;
     const callbackTarget = /** @type {Record<string, unknown>} */ (globalThis);
@@ -263,7 +265,7 @@ function loadNominatimJsonp(parameters, signal) {
       resolve(data);
     };
     parameters.set("json_callback", callbackName);
-    script.src = `${NOMINATIM_ENDPOINT}?${parameters}`;
+    script.src = `${endpoint}?${parameters}`;
     script.async = true;
     script.referrerPolicy = "strict-origin-when-cross-origin";
     script.onerror = () => {
@@ -280,12 +282,12 @@ function loadNominatimJsonp(parameters, signal) {
   });
 }
 
-async function requestNominatimCandidates(parameters, signal) {
-  if (typeof document !== "undefined") return loadNominatimJsonp(parameters, signal);
+async function requestNominatimCandidates(parameters, signal, endpoint = NOMINATIM_ENDPOINT) {
+  if (typeof document !== "undefined") return loadNominatimJsonp(parameters, signal, endpoint);
 
   let response;
   try {
-    response = await fetch(`${NOMINATIM_ENDPOINT}?${parameters}`, {
+    response = await fetch(`${endpoint}?${parameters}`, {
       signal,
       headers: { Accept: "application/json", "User-Agent": "RafaDeliveryGeocoder/1.0" },
     });
@@ -348,8 +350,7 @@ export async function reverseGeocodeCoordinates({ latitude, longitude }, { signa
     zoom: "18",
     "accept-language": "pt-BR",
   });
-  const result = await requestNominatimCandidates(parameters, signal);
-  const row = Array.isArray(result) ? result[0] : result;
+  const row = await requestNominatimCandidates(parameters, signal, NOMINATIM_REVERSE_ENDPOINT);
   const address = row?.address || {};
   return {
     street: address.road || address.pedestrian || address.residential || address.footway || "",
@@ -416,6 +417,34 @@ export async function validateDeliveryPostalAddress(address, { signal } = {}) {
     );
   }
   return postalAddress;
+}
+
+/** Posição aproximada do CEP, só para ruas que o mapa não conhece. Devolve null quando não serve. */
+async function locatePostalCode(address, { signal, origin, maximumCandidateDistanceKm }) {
+  try {
+    const response = await fetch(`${CEP_LOCATION_ENDPOINT}/${postalCodeDigits(address.postalCode)}`, { signal });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const candidate = { lat: data.lat, lon: data.lng };
+    const distanceKm = candidateDistanceKm(origin, candidate);
+    // Sem rua o serviço devolve o centro da cidade; longe demais é posição errada.
+    if (!data.lat || !data.lng || distanceKm === null
+      || !matchesStreet(address.street, data.address) || !matchesCity(address.city, data)
+      || distanceKm > (Number(maximumCandidateDistanceKm) || Infinity)) return null;
+    return {
+      latitude: Number(data.lat),
+      longitude: Number(data.lng),
+      displayName: data.address,
+      precision: "street",
+      source: "postal_code",
+      postalCode: formatPostalCode(address.postalCode),
+      type: null,
+      addresstype: "postcode",
+    };
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    return null;
+  }
 }
 
 /** @param {Record<string, string>} address @param {{ signal?: AbortSignal, postalAddress?: Record<string, string> }} [options] */
@@ -499,6 +528,8 @@ export async function geocodeDeliveryAddress(address, {
   });
   const streetCandidate = streetSelection.candidate;
   if (!streetCandidate) {
+    const postalLocation = await locatePostalCode(address, { signal, origin, maximumCandidateDistanceKm });
+    if (postalLocation) return postalLocation;
     const error = addressError(
       "ADDRESS_NOT_PRECISE",
       "O endereço não pôde ser localizado. Revise CEP, rua, número, bairro e cidade.",

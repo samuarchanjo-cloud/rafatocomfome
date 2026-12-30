@@ -50,7 +50,8 @@ export async function quoteDeliveryRoute(location, client) {
     location: {
       latitude: location?.latitude,
       longitude: location?.longitude,
-      source: location?.source,
+      // A função publicada só conhece as fontes antigas; "address" é a genérica.
+      source: location?.source === "postal_code" ? "address" : location?.source,
     },
   }, client);
 }
