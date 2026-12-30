@@ -24,12 +24,13 @@ import {
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
 import CustomerAccount from "./components/CustomerAccount";
-import { ProductDetails, Recommendations } from "./components/CheckoutExtras";
+import { MenuImage, ProductDetails, Recommendations } from "./components/CheckoutExtras";
 import { FALLBACK_BUSINESS_HOURS, FALLBACK_CATEGORIES, PUBLIC_FALLBACKS } from "./menuData";
 import {
   composeDeliveryAddress,
   formatPostalCode,
   lookupPostalCode,
+  normalizeText,
   postalCodeDigits,
   reverseGeocodeCoordinates,
   validateDeliveryPostalAddress,
@@ -62,7 +63,7 @@ import {
 
 const STORAGE_KEY = "rafa-cart";
 const CHECKOUT_STORAGE_KEY = "rafa-checkout-draft-v2";
-const DELIVERY_ADDRESS_FIELDS = new Set(["postalCode", "street", "number", "complement", "neighborhood", "city", "state", "reference"]);
+const DELIVERY_ADDRESS_FIELDS = new Set(["postalCode", "street", "number", "neighborhood", "city", "state"]);
 const EMPTY_CHECKOUT = {
   name: "", phone: "", postalCode: "", street: "", number: "", complement: "",
   neighborhood: "", city: "", state: "", reference: "", deliveryType: "entrega",
@@ -87,7 +88,8 @@ const paymentLabels = {
 
 function readCart() {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+    const cart = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+    return cart.map((item) => ({ ...item, qty: Math.min(50, item.qty) }));
   } catch {
     return [];
   }
@@ -173,10 +175,12 @@ function App() {
   const [cartAttentionActive, setCartAttentionActive] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const submittingRef = useRef(false);
-  const [attempt, setAttempt] = useState(() => readCheckoutAttempt(sessionStorage));
+  const [attempt, setAttempt] = useState(() => readCheckoutAttempt(sessionStorage) || readCheckoutAttempt(localStorage));
   const [receipt, setReceipt] = useState(null);
   const [receiptNotice, setReceiptNotice] = useState("");
   const receiptDialog = useRef(null);
+  const receiptRestoredRef = useRef(false);
+  const restoredPostalCodeRef = useRef(initialDraftRef.current.deliveryLocation ? postalCodeDigits(initialDraftRef.current.checkout?.postalCode) : "");
   const visibleReceipt = !authLoading && receipt
     && (receipt.customer_id ?? null) === (session?.user?.id ?? null) ? receipt : null;
 
@@ -185,6 +189,16 @@ function App() {
     setReceiptNotice("");
     if (receiptDialog.current && !receiptDialog.current.open) receiptDialog.current.showModal();
   }, [visibleReceipt]);
+
+  // Quem foi ao banco pagar e voltou reencontra a confirmação do pedido.
+  useEffect(() => {
+    if (authLoading || receiptRestoredRef.current || !attempt || attempt.payload
+      || (session?.user?.id ?? null) !== attempt.actorId) return;
+    receiptRestoredRef.current = true;
+    recoverOrder(attemptCredential(attempt), { expectedUserId: attempt.actorId })
+      .then((order) => { if (!attempt.dismissed) setReceipt(order); })
+      .catch((error) => { if (error.status === 404) saveAttempt(null); });
+  }, [authLoading, session, attempt]);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [account, setAccount] = useState({ profile: null, addresses: [], orders: [], setupRequired: false });
@@ -298,6 +312,9 @@ function App() {
       return undefined;
     }
     const postalCode = postalCodeDigits(checkout.postalCode);
+    // Ao recarregar a página, o endereço já calculado continua valendo.
+    if (postalCode && postalCode === restoredPostalCodeRef.current) return undefined;
+    restoredPostalCodeRef.current = "";
     if (postalCode.length !== 8) {
       setPostalCodeStatus({ type: "idle", message: "" });
       return undefined;
@@ -339,7 +356,7 @@ function App() {
     }).filter(Boolean),
     [cart, visibleProducts],
   );
-  const cartCount = cart.reduce((sum, item) => sum + item.qty, 0);
+  const cartCount = cartLines.reduce((sum, item) => sum + item.qty, 0);
 
   useEffect(() => {
     let attentionTimeout;
@@ -377,18 +394,45 @@ function App() {
   const total = subtotal + deliveryFee + cardFee;
   const currentCategory = visibleCategories.find((category) => category.id === activeCategory);
   const filteredProducts = useMemo(() => {
-    const term = search.trim().toLocaleLowerCase("pt-BR");
+    const term = normalizeText(search);
     if (!term) return [];
-    return visibleProducts.filter((product) =>
-      product.name.toLocaleLowerCase("pt-BR").includes(term) ||
-      product.description?.toLocaleLowerCase("pt-BR").includes(term) ||
-      visibleCategories.find((category) => category.id === product.category)?.name.toLocaleLowerCase("pt-BR").includes(term),
-    );
+    return visibleProducts.filter((product) => [
+      product.name,
+      product.description,
+      visibleCategories.find((category) => category.id === product.category)?.name,
+    ].some((text) => normalizeText(text).includes(term)));
   }, [search, visibleProducts, visibleCategories]);
   const recommendations = useMemo(
     () => recommendProducts(visibleProducts, cart, { storeOpen: status.open }),
     [visibleProducts, cart, status.open],
   );
+
+  function openView(nextView) {
+    setSearch("");
+    setView(nextView);
+  }
+
+  // O botão voltar do celular percorre as telas em vez de sair do cardápio.
+  const searching = Boolean(search.trim());
+  useEffect(() => {
+    const current = window.history.state;
+    const sameScreen = current?.view === view && current.activeCategory === activeCategory;
+    if (sameScreen && current.searching === searching) return;
+    const next = { view, activeCategory, searching };
+    if (!current?.view || (sameScreen && !searching)) window.history.replaceState(next, "");
+    else window.history.pushState(next, "");
+  }, [view, activeCategory, searching]);
+
+  useEffect(() => {
+    const onPopState = ({ state }) => {
+      setSearch("");
+      setSelectedProduct(null);
+      setActiveCategory(state?.activeCategory ?? null);
+      setView(state?.view || "home");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   function openCategory(categoryId) {
     setActiveCategory(categoryId);
@@ -411,7 +455,7 @@ function App() {
   }
 
   function updateQty(productId, delta) {
-    setCart((current) => current.map((item) => item.id === productId ? { ...item, qty: Math.max(0, item.qty + delta) } : item).filter((item) => item.qty > 0));
+    setCart((current) => current.map((item) => item.id === productId ? { ...item, qty: Math.max(0, Math.min(50, item.qty + delta)) } : item).filter((item) => item.qty > 0));
   }
 
   function setCheckoutField(field, value) {
@@ -778,12 +822,17 @@ function App() {
     }
     if (!cartLines.length) return showNotice("Adicione pelo menos um produto ao carrinho.", "error");
     const addressValidationMessage = checkout.deliveryType === "entrega"
-      ? checkout.locationFlow === "gps" || (checkout.locationFlow === "saved" && deliveryLocation?.locationSource === "gps")
+      ? !checkout.locationFlow ? "Informe o endereço de entrega." : checkout.locationFlow === "gps" || (checkout.locationFlow === "saved" && deliveryLocation?.locationSource === "gps")
         ? (!checkout.street.trim() ? "Informe a rua do endereço de entrega." : !checkout.number.trim() ? "Informe o número do endereço de entrega." : "")
         : validateDeliveryAddressFields(checkout)
       : "";
     if (addressValidationMessage) return showNotice(addressValidationMessage, "error");
     if (checkout.deliveryType === "entrega" && !isTrustedDeliveryLocation(deliveryLocation)) {
+      if (checkout.locationFlow === "address") {
+        showNotice("Calculando a entrega. Confira a taxa e toque em enviar novamente.");
+        if (!validatingAddress) await validateDeliveryAddress();
+        return;
+      }
       return showNotice("Confirme o local de entrega antes de finalizar.", "error");
     }
     if (checkout.deliveryType === "entrega" && !deliveryAllowed) return showNotice(deliveryAssessment.message, "error");
@@ -826,7 +875,7 @@ function App() {
       }
       const next = createCheckoutAttempt(activeSession?.user?.id ?? null, payload);
       saveAttempt(next);
-      await sendAttempt(next, { initial: true });
+      await sendAttempt(next);
     } catch (error) {
       console.error("Erro ao finalizar pedido:", error);
       showNotice(friendlyOrderError(error), "error");
@@ -838,23 +887,28 @@ function App() {
   }
 
   function saveAttempt(next) {
-    writeCheckoutAttempt(sessionStorage, next);
+    // O pedido em envio pertence a esta aba; o comprovante sobrevive ao fechamento dela.
+    writeCheckoutAttempt(sessionStorage, next?.payload ? next : null);
+    if (!next?.payload) writeCheckoutAttempt(localStorage, next);
     setAttempt(next);
   }
 
-  async function sendAttempt(next, { initial = false } = {}) {
+  async function sendAttempt(next) {
     let order;
     try {
       order = await placeOrder(next.payload, { attempt: attemptCredential(next), expectedUserId: next.actorId });
     } catch (error) {
       // A transport failure can follow a committed order. Keep the same attempt.
-      if (initial && error.status === 400) saveAttempt(null);
+      // A 400 is a definite refusal: the server looks for the committed order first.
+      if (error.status === 400) saveAttempt(null);
       throw error;
     }
     if (!order?.id) throw new Error("Não foi possível confirmar a resposta. Verifique a mesma tentativa.");
     saveAttempt(completedAttempt(next));
+    receiptRestoredRef.current = true;
     setReceipt(order);
     setCart([]);
+    setView("home");
     localStorage.removeItem(CHECKOUT_STORAGE_KEY);
     setCheckout(EMPTY_CHECKOUT);
     setDeliveryLocation(null);
@@ -879,6 +933,7 @@ function App() {
 
   function closeReceipt() {
     setReceipt(null);
+    if (attempt && !attempt.payload) saveAttempt({ ...attempt, dismissed: true });
   }
 
   async function loginCustomer(email, password) {
@@ -931,13 +986,13 @@ function App() {
       {!authLoading && attempt?.payload && (session?.user?.id ?? null) !== attempt.actorId &&
         <p role="status">Volte à sessão que iniciou o pedido para verificar a tentativa pendente.</p>}
       {!authLoading && !receipt && attempt && (session?.user?.id ?? null) === attempt.actorId &&
-        <button type="button" disabled={submittingOrder} onClick={resumeAttempt}>{attempt.payload ? "Verificar ou retomar pedido" : "Recuperar confirmação do pedido"}</button>}
+        <button className="recover-order" type="button" disabled={submittingOrder} onClick={resumeAttempt}>{attempt.payload ? "Verificar ou retomar pedido" : "Ver meu último pedido"}</button>}
       {visibleReceipt &&
         <dialog ref={receiptDialog} className="account-card receipt-dialog" aria-labelledby="receipt-title" onClose={closeReceipt}>
           <h2 id="receipt-title">Pedido registrado #{String(receipt.id).slice(0, 8)}</h2>
-          <p>Total: {money(receipt.total)}. O envio da mensagem ainda depende de você.</p>
+          <p>Total: {money(receipt.total)}. Agora envie o pedido para a loja pelo WhatsApp.</p>
+          {!checkoutTestMode && <a className="primary-action whatsapp-action" href={`https://wa.me/${store.settings.whatsapp_number}?text=${encodeURIComponent(buildWhatsappMessage(receipt))}`} target="_blank" rel="noopener noreferrer"><MessageCircle size={19} />Enviar pedido no WhatsApp</a>}
           <div className="saved-address-actions">
-          {!checkoutTestMode && <a href={`https://wa.me/${store.settings.whatsapp_number}?text=${encodeURIComponent(buildWhatsappMessage(receipt))}`} target="_blank" rel="noopener noreferrer">Abrir WhatsApp novamente</a>}
           {checkoutTestMode && <button type="button" onClick={() => setReceiptNotice("WhatsApp indisponível no teste. Seu pedido continua registrado.")}>Reabrir WhatsApp (simulação)</button>}
           <button type="button" onClick={async () => {
             try {
@@ -949,13 +1004,14 @@ function App() {
           }}>Copiar mensagem</button>
           </div>
           <p role="status">{receiptNotice}</p>
-          <button type="button" onClick={() => receiptDialog.current.close()}>Fechar confirmação</button>
+          {!checkoutTestMode && visibleReceipt.payment_method === "pix" && <PixPaymentCard settings={store.settings} copyStatus={pixCopyStatus} onCopy={copyPixKey} />}
+          <button className="receipt-close" type="button" onClick={() => receiptDialog.current.close()}>Fechar confirmação</button>
         </dialog>}
       <header className="topbar">
-        <button className="brand-button" onClick={() => setView("home")} aria-label="Início"><img src={store.settings.brand_logo_url} alt={store.settings.store_name} /></button>
+        <button className="brand-button" onClick={() => openView("home")} aria-label="Início"><img src={store.settings.brand_logo_url} alt={store.settings.store_name} /></button>
         <div className="store-chip"><span className={status.open ? "pulse open" : "pulse"} /><div><strong>{status.label}</strong><small>{status.detail}</small></div></div>
-        <button className="account-button" onClick={() => setView("account")} aria-label="Minha conta"><UserRound size={21} />{session && <span className="session-dot" />}</button>
-        <button className={`cart-button${cartCount > 0 && cartAttentionActive ? " cart-attention" : ""}`} onClick={() => setView("cart")} aria-label={cartCount > 0 ? `Abrir carrinho, ${cartCount} item(ns)` : "Abrir carrinho"}><ShoppingCart size={22} />{cartCount > 0 && <span>{cartCount}</span>}</button>
+        <button className="account-button" onClick={() => openView("account")} aria-label="Minha conta"><UserRound size={21} />{session && <span className="session-dot" />}</button>
+        <button className={`cart-button${cartCount > 0 && cartAttentionActive ? " cart-attention" : ""}`} onClick={() => openView("cart")} aria-label={cartCount > 0 ? `Abrir carrinho, ${cartCount} item(ns)` : "Abrir carrinho"}><ShoppingCart size={22} />{cartCount > 0 && <span>{cartCount}</span>}</button>
       </header>
 
       <main>
@@ -966,13 +1022,13 @@ function App() {
 
         {search.trim() && view !== "admin" && <ProductList title="Resultado da busca" products={filteredProducts} onAdd={addToCart} onBack={() => setSearch("")} />}
 
-        {!search.trim() && view === "home" && <><section className="hero"><img src={store.settings.brand_hero_url} alt={`Banner ${store.settings.store_name}`} /></section><section className="category-section"><div className="section-title"><h1>Categorias</h1><span>Escolha sua fome</span></div><div className="category-stack">{visibleCategories.map((category) => <button className="category-banner" key={category.id} type="button" aria-label={`Abrir ${category.name}`} onClick={() => openCategory(category.id)}><img src={category.banner_url} alt={category.name} /></button>)}</div></section></>}
+        {!search.trim() && view === "home" && <><section className="hero"><img src={store.settings.brand_hero_url} alt={`Banner ${store.settings.store_name}`} /></section><section className="category-section"><div className="section-title"><h1>Categorias</h1><span>Escolha sua fome</span></div><div className="category-stack">{visibleCategories.map((category) => <button className="category-banner" key={category.id} type="button" aria-label={`Abrir ${category.name}`} onClick={() => openCategory(category.id)}><MenuImage src={category.banner_url} alt={category.name} /></button>)}</div></section></>}
 
         {!search.trim() && view === "category" && <ProductList title={currentCategory?.name || "Produtos"} subtitle={currentCategory?.description} products={visibleProducts.filter((product) => product.category === activeCategory)} onAdd={addToCart} onBack={() => setView("home")} />}
 
         {!search.trim() && view === "cart" && <CartView cartLines={cartLines} subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} checkout={checkout} status={status} recommendations={recommendations} onOpenRecommendation={setSelectedProduct} onQty={updateQty} onRemove={(id) => setCart((current) => current.filter((item) => item.id !== id))} onCheckout={() => status.open ? setView("checkout") : showNotice(`Estamos fechados. Próxima abertura: ${status.nextLabel}.`, "error")} onBack={() => setView("home")} />}
 
-        {!search.trim() && view === "checkout" && <CheckoutView cartLines={cartLines} subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} checkout={checkout} setCheckoutField={setCheckoutField} finishOrder={finishOrder} deliveryLocation={deliveryLocation} deliveryAssessment={deliveryAssessment} deliveryAllowed={deliveryAllowed} postalCodeStatus={postalCodeStatus} addressValidationStatus={addressValidationStatus} validateDeliveryAddress={validateDeliveryAddress} validatingAddress={validatingAddress} reviewDeliveryAddress={reviewDeliveryAddress} changeDeliveryLocation={changeDeliveryLocation} pixCopyStatus={pixCopyStatus} copyPixKey={copyPixKey} status={status} settings={store.settings} submitting={submittingOrder || Boolean(attempt?.payload)} session={session} addresses={account.addresses} onUseSavedAddress={useSavedAddress} onEditSavedAddress={editSavedAddress} onUseGps={useDeviceLocation} onUseManual={chooseManualAddress} gpsLoading={gpsLoading} accountPassword={accountPassword} setAccountPassword={setAccountPassword} recommendations={recommendations} onOpenRecommendation={setSelectedProduct} onBack={() => setView("cart")} />}
+        {!search.trim() && view === "checkout" && <CheckoutView cartLines={cartLines} subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} checkout={checkout} setCheckoutField={setCheckoutField} finishOrder={finishOrder} deliveryLocation={deliveryLocation} deliveryAssessment={deliveryAssessment} deliveryAllowed={deliveryAllowed} postalCodeStatus={postalCodeStatus} addressValidationStatus={addressValidationStatus} validateDeliveryAddress={validateDeliveryAddress} validatingAddress={validatingAddress} reviewDeliveryAddress={reviewDeliveryAddress} changeDeliveryLocation={changeDeliveryLocation} status={status} whatsappNumber={store.settings.whatsapp_number} submitting={submittingOrder} pendingAttempt={Boolean(attempt?.payload)} onResume={resumeAttempt} session={session} addresses={account.addresses} onUseSavedAddress={useSavedAddress} onEditSavedAddress={editSavedAddress} onUseGps={useDeviceLocation} onUseManual={chooseManualAddress} gpsLoading={gpsLoading} accountPassword={accountPassword} setAccountPassword={setAccountPassword} recommendations={recommendations} onOpenRecommendation={setSelectedProduct} onBack={() => setView("cart")} />}
 
         {!search.trim() && view === "account" && <CustomerAccount session={session} account={account} loading={accountLoading} adminAuthorized={adminAuthorized} onBack={() => setView("home")} onLogin={loginCustomer} onSignOut={logoutAdmin} onSaveProfile={saveProfileFromAccount} onSaveAddress={saveAddressFromAccount} onDeleteAddress={removeAddressFromAccount} onUseAddress={(address) => { setView("checkout"); useSavedAddress(address); }} onRepeatOrder={repeatOrder} onRecoverOrder={setReceipt} onNewOrder={() => setView("home")} onOpenAdmin={() => setView("admin")} />}
 
@@ -985,7 +1041,7 @@ function App() {
               : <AdminLogin showNotice={showNotice} />)}
       </main>
 
-      <ProductDetails product={selectedProduct} onClose={() => setSelectedProduct(null)} onAdd={addToCart} />
+      <ProductDetails key={selectedProduct?.id} product={selectedProduct} onClose={() => setSelectedProduct(null)} onAdd={addToCart} />
 
       <nav className="bottom-nav">
         <button className={view === "home" ? "active" : ""} onClick={() => { setSearch(""); setView("home"); }}><Home size={21} /><span>Início</span></button>
@@ -1002,16 +1058,22 @@ function ClosedNotice({ status }) {
 }
 
 function ProductList({ title, subtitle, products, onAdd, onBack }) {
-  return <section className="products-view"><button className="back-button" onClick={onBack}><ArrowLeft size={18} />Voltar</button><div className="section-title"><h1>{title}</h1>{subtitle && <span>{subtitle}</span>}</div><div className="product-grid">{products.map((product) => <article className={isSoldOut(product) ? "product-card soldout" : "product-card"} key={product.id}><img src={product.image} alt={product.name} /><div className="product-info"><div className="product-heading"><strong>{product.name}</strong><span className={isSoldOut(product) ? "status" : "status available"}>{product.status}</span></div><p>{product.description}</p><div className="product-action"><div className="price-block"><strong>{money(product.price)}</strong>{product.featured && <small>Destaque</small>}</div><button disabled={isSoldOut(product)} onClick={() => onAdd(product)}><Plus size={18} />Adicionar</button></div></div></article>)}</div>{products.length === 0 && <p className="empty">Nenhum produto encontrado.</p>}</section>;
+  return <section className="products-view"><button className="back-button" onClick={onBack}><ArrowLeft size={18} />Voltar</button><div className="section-title"><h1>{title}</h1>{subtitle && <span>{subtitle}</span>}</div><div className="product-grid">{products.map((product) => <article className={isSoldOut(product) ? "product-card soldout" : "product-card"} key={product.id}><MenuImage src={product.image} alt={product.name} /><div className="product-info"><div className="product-heading"><strong>{product.name}</strong><span className={isSoldOut(product) ? "status" : "status available"}>{product.status}</span></div><p>{product.description}</p><div className="product-action"><div className="price-block"><strong>{money(product.price)}</strong>{product.featured && <small>Destaque</small>}</div><button disabled={isSoldOut(product)} onClick={() => onAdd(product)}><Plus size={18} />Adicionar</button></div></div></article>)}</div>{products.length === 0 && <p className="empty">Nenhum produto encontrado.</p>}</section>;
 }
 
 function CartView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment, total, checkout, status, recommendations, onOpenRecommendation, onQty, onRemove, onCheckout, onBack }) {
-  return <section className="cart-view"><button className="back-button" onClick={onBack}><ArrowLeft size={18} />Continuar escolhendo</button><div className="section-title"><h1>Carrinho</h1><span>Confira os itens antes de finalizar</span></div>{cartLines.length ? <><div className="cart-list">{cartLines.map((item) => <article className="cart-item" key={item.id}><img src={item.product.image} alt={item.product.name} /><div><strong>{item.product.name}</strong><span>{money(item.product.price)} cada</span><div className="qty-row"><button onClick={() => onQty(item.id, -1)} aria-label="Diminuir"><Minus size={16} /></button><b>{item.qty}</b><button onClick={() => onQty(item.id, 1)} aria-label="Aumentar"><Plus size={16} /></button><button className="ghost-danger" onClick={() => onRemove(item.id)} aria-label="Remover"><Trash2 size={16} /></button></div></div><strong>{money(item.lineTotal)}</strong></article>)}</div><Recommendations products={recommendations} onOpen={onOpenRecommendation} /><Totals subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} deliveryType={checkout.deliveryType} /><button className="primary-action" disabled={!status.open} onClick={onCheckout}>{status.open ? "Finalizar pedido" : "Fechado para pedidos"}</button>{!status.open && <p className="action-help">Próxima abertura: {status.nextLabel}.</p>}</> : <p className="empty">Seu carrinho está vazio.</p>}</section>;
+  return <section className="cart-view"><button className="back-button" onClick={onBack}><ArrowLeft size={18} />Continuar escolhendo</button><div className="section-title"><h1>Carrinho</h1><span>Confira os itens antes de finalizar</span></div>{cartLines.length ? <><div className="cart-list">{cartLines.map((item) => <article className="cart-item" key={item.id}><MenuImage src={item.product.image} alt={item.product.name} /><div><strong>{item.product.name}</strong><span>{money(item.product.price)} cada</span><div className="qty-row"><button onClick={() => onQty(item.id, -1)} aria-label="Diminuir"><Minus size={16} /></button><b>{item.qty}</b><button onClick={() => onQty(item.id, 1)} aria-label="Aumentar"><Plus size={16} /></button><button className="ghost-danger" onClick={() => onRemove(item.id)} aria-label="Remover"><Trash2 size={16} /></button></div></div><strong>{money(item.lineTotal)}</strong></article>)}</div><Recommendations products={recommendations} onOpen={onOpenRecommendation} /><Totals subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} deliveryType={checkout.deliveryType} /><button className="primary-action" disabled={!status.open} onClick={onCheckout}>{status.open ? "Finalizar pedido" : "Fechado para pedidos"}</button>{!status.open && <p className="action-help">Próxima abertura: {status.nextLabel}.</p>}</> : <p className="empty">Seu carrinho está vazio.</p>}</section>;
 }
 
-function CheckoutView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment, total, checkout, setCheckoutField, finishOrder, deliveryLocation, deliveryAssessment, deliveryAllowed, postalCodeStatus, addressValidationStatus, validateDeliveryAddress, validatingAddress, reviewDeliveryAddress, changeDeliveryLocation, pixCopyStatus, copyPixKey, status, settings, submitting, session, addresses, onUseSavedAddress, onEditSavedAddress, onUseGps, onUseManual, gpsLoading, accountPassword, setAccountPassword, recommendations, onOpenRecommendation, onBack }) {
+function CheckoutView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment, total, checkout, setCheckoutField, finishOrder, deliveryLocation, deliveryAssessment, deliveryAllowed, postalCodeStatus, addressValidationStatus, validateDeliveryAddress, validatingAddress, reviewDeliveryAddress, changeDeliveryLocation, status, whatsappNumber, submitting, pendingAttempt, onResume, session, addresses, onUseSavedAddress, onEditSavedAddress, onUseGps, onUseManual, gpsLoading, accountPassword, setAccountPassword, recommendations, onOpenRecommendation, onBack }) {
   const needsAddress = checkout.deliveryType === "entrega";
-  const blocked = !status.open || submitting || (needsAddress && !deliveryAllowed);
+  const blocked = submitting || !status.open;
+  const missingStep = !needsAddress || deliveryAllowed || pendingAttempt || !status.open ? ""
+    : validatingAddress || gpsLoading ? "Aguarde: estamos calculando a entrega."
+    : deliveryLocation ? "Endereço fora da entrega própria. Escolha “Quero retirar por Uber”, troque para Retirada ou altere o endereço."
+    : !checkout.locationFlow ? "Falta informar o endereço de entrega."
+    : checkout.locationFlow === "address" ? validateDeliveryAddressFields(checkout) || "Falta calcular a entrega deste endereço."
+    : "Falta confirmar o local de entrega.";
   const deliveryErrorMessage = ["error", "outside"].includes(addressValidationStatus.type)
     ? addressValidationStatus.message
     : deliveryAssessment.message;
@@ -1034,19 +1096,22 @@ function CheckoutView({ cartLines, subtotal, deliveryFee, cardFee, isCardPayment
         <label>Ponto de referência<input value={checkout.reference} onChange={(event) => setCheckoutField("reference", event.target.value)} /></label>
       </div>}
       {checkout.locationFlow === "address" && <div className="location-tools"><button type="button" onClick={() => validateDeliveryAddress()} disabled={validatingAddress || postalCodeStatus.type === "loading"}><MapPin size={17} />{validatingAddress ? "Localizando endereço..." : "Localizar endereço e calcular entrega"}</button></div>}
-      {addressValidationStatus.type === "unavailable" && <div className="gps-fallback-panel"><strong>{addressValidationStatus.message}</strong><button type="button" className="gps-review-button" onClick={reviewDeliveryAddress}>Revisar endereço</button></div>}
+      {addressValidationStatus.type === "unavailable" && <div className="gps-fallback-panel"><strong>{addressValidationStatus.message}</strong><p>Se você mora perto, a loja pode confirmar a entrega pelo WhatsApp.</p><a className="primary-action whatsapp-action" href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(`Olá! O cardápio não localizou meu endereço. Vocês entregam aqui? ${composeDeliveryAddress(checkout)}`)}`} target="_blank" rel="noopener noreferrer"><MessageCircle size={19} />Falar com a loja</a><button type="button" className="gps-review-button" onClick={reviewDeliveryAddress}>Revisar endereço</button></div>}
       {deliveryLocation && <LocationStatusCard location={deliveryLocation} assessment={deliveryAssessment} deliveryMode={checkout.deliveryMode} onSelectUber={() => setCheckoutField("deliveryMode", "uber")} onChange={changeDeliveryLocation} />}
       {session && deliveryLocation && checkout.locationFlow !== "saved" && <label className="inline-check save-current-address"><input type="checkbox" checked={checkout.saveAddress} onChange={(event) => setCheckoutField("saveAddress", event.target.checked)} />Salvar este endereço na minha conta</label>}
     </>}
     <Recommendations products={recommendations} onOpen={onOpenRecommendation} />
     <div className="option-group"><span>Forma de pagamento</span><div className="payment-list"><PaymentButton icon={<Wallet size={18} />} active={checkout.payment === "pix"} label="Pix" onClick={() => setCheckoutField("payment", "pix")} /><PaymentButton icon={<Wallet size={18} />} active={checkout.payment === "dinheiro"} label="Dinheiro" onClick={() => setCheckoutField("payment", "dinheiro")} /><PaymentButton icon={<CreditCard size={18} />} active={checkout.payment === "credito"} label="Cartão de crédito" onClick={() => setCheckoutField("payment", "credito")} /><PaymentButton icon={<CreditCard size={18} />} active={checkout.payment === "debito"} label="Cartão de débito" onClick={() => setCheckoutField("payment", "debito")} /></div></div>
     {checkout.payment === "dinheiro" && <div className="option-group change-option"><span>Precisa de troco?</span><div className="segmented"><button type="button" className={!checkout.needsChange ? "selected" : ""} onClick={() => setCheckoutField("needsChange", false)}>Não</button><button type="button" className={checkout.needsChange ? "selected" : ""} onClick={() => setCheckoutField("needsChange", true)}>Sim</button></div>{checkout.needsChange && <label>Troco para quanto?<input inputMode="decimal" placeholder="R$ 100,00" value={checkout.changeFor} onBlur={() => setCheckoutField("changeFor", moneyFromInput(checkout.changeFor))} onChange={(event) => setCheckoutField("changeFor", event.target.value)} /></label>}</div>}
-    {!checkoutTestMode && checkout.payment === "pix" && <PixPaymentCard settings={settings} copyStatus={pixCopyStatus} onCopy={copyPixKey} />}
+    {!checkoutTestMode && checkout.payment === "pix" && <p className="pix-main-message">Não pague ainda: a chave Pix aparece assim que você enviar o pedido.</p>}
     <label>Observação do pedido<textarea value={checkout.notes} onChange={(event) => setCheckoutField("notes", event.target.value)} /></label><div className="mini-order"><strong>{cartLines.length} item(ns) no pedido</strong><Totals subtotal={subtotal} deliveryFee={deliveryFee} cardFee={cardFee} isCardPayment={isCardPayment} total={total} deliveryType={checkout.deliveryType} deliveryMode={checkout.deliveryMode} deliveryDistance={deliveryLocation} /></div>
     {!session && <div className="checkout-section optional-account"><h2>Quer salvar seus dados para pedir mais rápido da próxima vez?</h2><p>Crie sua conta e deixe seus dados e endereço salvos para os próximos pedidos.</p><div className="segmented"><button type="button" className={checkout.accountChoice === "save" ? "selected" : ""} onClick={() => setCheckoutField("accountChoice", "save")}>Salvar meus dados</button><button type="button" className={checkout.accountChoice !== "save" ? "selected" : ""} onClick={() => { setCheckoutField("accountChoice", "guest"); setAccountPassword(""); }}>Continuar sem cadastro</button></div>{checkout.accountChoice === "save" && <div className="quick-account-fields"><label>E-mail<input required type="email" autoComplete="email" value={checkout.accountEmail} onChange={(event) => setCheckoutField("accountEmail", event.target.value)} /></label><label>Senha<input required minLength={6} type="password" autoComplete="new-password" value={accountPassword} onChange={(event) => setAccountPassword(event.target.value)} /></label><small>Nome e telefone acima serão usados no seu perfil.</small></div>}</div>}
     {session && <div className="account-connected"><CheckCircle2 size={18} /><span>Pedido vinculado à sua conta ({session.user.email}).</span></div>}
     {!status.open && <div className="form-error">Estamos fechados. Próxima abertura: {status.nextLabel}.</div>}{showDeliveryError && <div className="form-error">{deliveryErrorMessage}</div>}
-    <button className="primary-action" type="submit" disabled={blocked}><MessageCircle size={19} />{submitting ? "Validando e salvando..." : status.open ? "Enviar pedido para WhatsApp" : "Fechado para pedidos"}</button>
+    {missingStep && <p className="action-help">{missingStep}</p>}
+    {pendingAttempt
+      ? <><p className="action-help">Não recebemos a resposta do último envio. Toque abaixo para conferir sem duplicar o pedido.</p><button className="primary-action" type="button" disabled={submitting} onClick={onResume}><MessageCircle size={19} />{submitting ? "Verificando..." : "Verificar ou retomar pedido"}</button></>
+      : <button className="primary-action" type="submit" disabled={blocked}><MessageCircle size={19} />{submitting ? "Validando e salvando..." : status.open ? "Enviar pedido para WhatsApp" : "Fechado para pedidos"}</button>}
   </form></section>;
 }
 
@@ -1071,14 +1136,14 @@ function PixPaymentCard({ settings, copyStatus, onCopy }) {
     <div className="pix-guide-heading"><span>Pagamento via Pix</span><h2 id="pix-title">Como pagar com Pix</h2></div>
     <p className="pix-main-message">Primeiro envie o pedido. Depois realize o pagamento.</p>
     <ol className="pix-steps">
-      <li className="pix-step pix-copy-step"><span className="pix-step-number">1</span><div><strong>Copie a chave Pix</strong><p>A chave atual está logo abaixo. Você também poderá usar o QR Code.</p></div>
+      <li className="pix-step"><span className="pix-step-number">1</span><div><strong>Envie seu pedido para o WhatsApp</strong><p>Toque em “Enviar pedido no WhatsApp” acima para a loja receber e confirmar.</p></div></li>
+      <li className="pix-step pix-copy-step"><span className="pix-step-number">2</span><div><strong>Copie a chave Pix</strong><p>A chave atual está logo abaixo. Você também poderá usar o QR Code.</p></div>
         {showQrCode && <div className="pix-qr-frame"><img className="pix-qr" src={qrCode} alt="QR Code Pix" onError={() => setShowQrCode(false)} /></div>}
         <div className="pix-details"><span>Favorecido</span><strong>{settings.pix_name}</strong><span>Chave Pix</span><code>{settings.pix_key}</code></div>
         <button type="button" className="copy-pix-button" onClick={onCopy}>Copiar chave Pix</button>
         {copyStatus && <span className="pix-copy-status" role="status" aria-live="polite">{copyStatus}</span>}
       </li>
-      <li className="pix-step"><span className="pix-step-number">2</span><div><strong>Envie seu pedido para o WhatsApp</strong><p>Primeiro envie seu pedido para que possamos recebê-lo e confirmar as informações.</p></div></li>
-      <li className="pix-step"><span className="pix-step-number">3</span><div><strong>Realize o pagamento</strong><p>Depois de enviar o pedido, abra o aplicativo do seu banco e faça o pagamento usando a chave Pix ou o QR Code disponível.</p></div></li>
+      <li className="pix-step"><span className="pix-step-number">3</span><div><strong>Realize o pagamento</strong><p>Abra o aplicativo do seu banco e faça o pagamento usando a chave Pix ou o QR Code disponível.</p></div></li>
       <li className="pix-step"><span className="pix-step-number">4</span><div><strong>Envie o comprovante</strong><p>Depois do pagamento, envie o comprovante na mesma conversa do WhatsApp.</p></div></li>
     </ol>
   </section>;

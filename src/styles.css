@@ -371,6 +371,13 @@ button:disabled {
 .saved-address-list, .customer-orders, .address-editor { display: grid; gap: 10px; }
 .saved-address-list article, .customer-orders article { display: grid; gap: 7px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #0a0a0a; }
 .saved-address-list article span, .saved-address-list article small { display: block; margin-top: 3px; color: var(--muted); }
+.receipt-dialog { width: min(calc(100% - 24px), 560px); max-height: calc(100dvh - 24px); color: var(--white); }
+.receipt-dialog:not([open]) { display: none; }
+.receipt-dialog::backdrop { background: rgba(0, 0, 0, 0.78); }
+.receipt-dialog p { margin: 0; }
+.primary-action.whatsapp-action { background: #0f7a40; text-decoration: none; }
+.receipt-close, .recover-order { min-height: 44px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: #1b1b1b; color: var(--white); cursor: pointer; }
+.recover-order { display: block; width: calc(100% - 24px); margin: 12px auto 0; border-color: var(--yellow-light); color: var(--yellow-light); font-weight: 900; }
 .saved-address-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .saved-address-actions button, .customer-orders button { display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #1b1b1b; cursor: pointer; }
 .address-editor { margin-top: 8px; padding-top: 16px; border-top: 1px solid var(--line); }
@@ -543,7 +550,6 @@ main {
   position: relative;
   overflow: hidden;
   width: 100%;
-  aspect-ratio: 16 / 9;
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
@@ -553,12 +559,10 @@ main {
 }
 
 .category-banner img {
-  position: absolute;
-  inset: 0;
+  display: block;
   width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
+  height: auto;
+  aspect-ratio: auto 16 / 9;
   transition: transform 180ms ease;
 }
 
@@ -1257,7 +1261,8 @@ textarea {
   text-transform: uppercase;
 }
 
-.pix-box .pix-main-message {
+.pix-box .pix-main-message,
+.checkout-form .pix-main-message {
   margin: 0;
   padding: 13px 14px;
   border: 1px solid rgba(255, 193, 7, 0.56);
